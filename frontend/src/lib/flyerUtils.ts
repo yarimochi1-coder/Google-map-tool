@@ -55,3 +55,20 @@ export function serializeFlyers(entries: FlyerEntry[]): { flyer_name: string; fl
 export function flyerNamesDisplay(entries: FlyerEntry[]): string {
   return entries.map((e) => e.name).join(', ');
 }
+
+// "2026/12/13 14:30:00" や "2026-12-13T05:30:00Z" から、その日の "YYYY-M-D" を取り出す（読めなければ空）
+function dayKey(dateStr: string): string {
+  const s = String(dateStr || '');
+  if (/T\d{2}:/.test(s)) {
+    const d = new Date(s);
+    if (!isNaN(d.getTime())) return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+  }
+  const m = s.match(/(\d{4})[/-](\d{1,2})[/-](\d{1,2})/);
+  return m ? `${Number(m[1])}-${Number(m[2])}-${Number(m[3])}` : '';
+}
+
+// そのチラシを今日すでにこの家に配った記録があるか
+export function isDistributedToday(entries: FlyerEntry[], name: string, now: Date = new Date()): boolean {
+  const today = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`;
+  return entries.some((e) => e.name === name && dayKey(e.date) === today);
+}

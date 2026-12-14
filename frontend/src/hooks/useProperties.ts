@@ -37,8 +37,16 @@ export function useProperties() {
     try {
       await processQueue();
       const serverData = await fullSync();
-      setProperties(dedup(serverData));
       const pending = await db.getAllSyncQueue();
+      // 同期の最中に作ったピン（まだ送信待ち）は画面から消さない
+      const pendingCreateIds = new Set(pending.filter((q) => q.action === 'create').map((q) => q.data.id));
+      setProperties((prev) => {
+        const map = new Map(dedup(serverData).map((p) => [p.id, p]));
+        for (const p of prev) {
+          if (!map.has(p.id) && pendingCreateIds.has(p.id)) map.set(p.id, p);
+        }
+        return Array.from(map.values());
+      });
       setPendingCount(pending.length);
       setLastSyncTime(new Date().toISOString());
     } catch (e) {

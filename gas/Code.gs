@@ -8,6 +8,9 @@ var LAYER_PINS_NAME = 'layer_pins';
 var LAYER_PINS_HEADERS = ['id','lat','lng','name','address','memo','layer','created_at'];
 var INQUIRIES_NAME = 'inquiries';
 var INQUIRIES_HEADERS = ['id','date','count','memo','created_at'];
+// アプリから削除したピンの記録。消えたピンを端末から復元するとき、削除したものまで戻さないために使う
+var DELETED_SHEET_NAME = 'deleted_properties';
+var DELETED_HEADERS = ['id','deleted_at'];
 
 function doGet(e) {
   try {
@@ -22,6 +25,7 @@ function doGet(e) {
       case 'daily_stats': return jsonResponse({ success: true, data: getDailyStats() });
       case 'layer_pins': return jsonResponse({ success: true, data: getLayerPins() });
       case 'inquiries': return jsonResponse({ success: true, data: getInquiries() });
+      case 'deleted_ids': return jsonResponse({ success: true, data: getDeletedIds() });
       default: return jsonResponse({ success: false, error: 'Unknown action: ' + action });
     }
   } catch (err) { return jsonResponse({ success: false, error: err.message }); }
@@ -37,7 +41,11 @@ function doPost(e) {
     try {
       switch (action) {
         case 'create': return jsonResponse({ success: true, data: createProperty(body.data) });
-        case 'update': return jsonResponse({ success: true, data: updateProperty(body.data) });
+        case 'update': {
+          // 見つからないときは成功扱いにしない（以前は黙って捨てていた）。アプリ側が作り直して送り直す
+          var updated = updateProperty(body.data);
+          return jsonResponse(updated ? { success: true, data: updated } : { success: false, error: 'not_found' });
+        }
         case 'delete': deleteProperty(body.data.id || body.id); return jsonResponse({ success: true });
         case 'bulkSync': return jsonResponse({ success: true, data: bulkSync(body.items) });
         case 'import': return jsonResponse({ success: true, data: bulkImport(body.data) });
@@ -417,17 +425,11 @@ function createProperty(data) {
   if (allData.length > 1) {
     var headers = allData[0];
     var idCol = headers.indexOf('id');
-    var latCol = headers.indexOf('lat');
-    var lngCol = headers.indexOf('lng');
     for (var i = 1; i < allData.length; i++) {
+      // 同じIDの送り直し（電波が悪くて2回届いた等）は更新扱い。
+      // 座標が同じでもIDが違えば別のピンとして作る（以前は既存ピンを上書きし、新しいピンが消えていた）
       if (allData[i][idCol] === id) {
         data.id = id;
-        return updateProperty(data);
-      }
-      if (data.lat && data.lng &&
-          Number(allData[i][latCol]).toFixed(6) === Number(data.lat).toFixed(6) &&
-          Number(allData[i][lngCol]).toFixed(6) === Number(data.lng).toFixed(6)) {
-        data.id = allData[i][idCol];
         return updateProperty(data);
       }
     }
@@ -466,8 +468,8 @@ function updateProperty(data) {
       return data;
     }
   }
-  Logger.log('updateProperty: ID not found, skipping: ' + data.id);
-  return data;
+  Logger.log('updateProperty: ID not found: ' + data.id);
+  return null;
 }
 
 function deleteProperty(id) {
@@ -475,8 +477,26 @@ function deleteProperty(id) {
   var allData = sheet.getDataRange().getValues();
   var idCol = allData[0].indexOf('id');
   for (var i = 1; i < allData.length; i++) {
-    if (allData[i][idCol] === id) { sheet.deleteRow(i + 1); return; }
+    if (allData[i][idCol] === id) { sheet.deleteRow(i + 1); break; }
   }
+  getDeletedSheet().appendRow([id, new Date().toISOString()]);
+}
+
+function getDeletedSheet() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName(DELETED_SHEET_NAME);
+  if (!sheet) {
+    sheet = ss.insertSheet(DELETED_SHEET_NAME);
+    sheet.getRange(1, 1, 1, DELETED_HEADERS.length).setValues([DELETED_HEADERS]);
+  }
+  return sheet;
+}
+
+function getDeletedIds() {
+  var data = getDeletedSheet().getDataRange().getValues();
+  var ids = [];
+  for (var i = 1; i < data.length; i++) if (data[i][0]) ids.push(String(data[i][0]));
+  return ids;
 }
 
 function logVisit(data) {

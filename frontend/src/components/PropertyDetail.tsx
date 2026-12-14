@@ -1,10 +1,10 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import type { Property, PropertyStatus } from '../types';
 import { StatusSelector } from './StatusSelector';
 import { getStatusConfig } from '../lib/statusConfig';
 import { gasGet } from '../lib/gasClient';
 import { getActiveFlyers } from './Settings';
-import { parseFlyers, serializeFlyers } from '../lib/flyerUtils';
+import { parseFlyers, serializeFlyers, isDistributedToday } from '../lib/flyerUtils';
 import { CarGradeSelector } from './CarGradeSelector';
 
 interface VisitRecord {
@@ -35,6 +35,8 @@ export function PropertyDetail({
   const [history, setHistory] = useState<VisitRecord[]>([]);
   const [showHistory, setShowHistory] = useState(false);
   const [showRevisitPicker, setShowRevisitPicker] = useState(false);
+  // チラシボタンの連打防止（画面が更新される前の2回目のタップを止める）
+  const flyerTapLock = useRef(new Set<string>());
   const [revisitDate, setRevisitDate] = useState(() => {
     const d = new Date();
     d.setDate(d.getDate() + 1);
@@ -193,8 +195,13 @@ export function PropertyDetail({
           );
         }
 
-        // 同じチラシを同じ家に何回入れても、タップのたびに1回分として記録する
+        // 同じチラシを同じ家に何回入れても1回分ずつ記録する。ただし同じ日に同じチラシは1回まで（押し間違いの二重登録を防ぐ）
         const addFlyer = (name: string) => {
+          if (isDistributedToday(entries, name)) return;
+          const lockKey = `${property.id}:${name}`;
+          if (flyerTapLock.current.has(lockKey)) return; // 連打で画面が更新される前の2回目を止める
+          flyerTapLock.current.add(lockKey);
+          setTimeout(() => flyerTapLock.current.delete(lockKey), 1500);
           const now = new Date().toLocaleString('ja-JP');
           onUpdate(property.id, serializeFlyers([...entries, { name, date: now }]));
         };
@@ -217,17 +224,21 @@ export function PropertyDetail({
               const mine = entries.filter((e) => e.name === f);
               const count = mine.length;
               const lastDate = count > 0 ? formatFlyerDate(mine[count - 1].date) : '';
+              const doneToday = isDistributedToday(entries, f);
               return (
                 <div key={f} className="flex gap-1.5">
                   <button
                     onClick={() => addFlyer(f)}
+                    disabled={doneToday}
                     className={`flex-1 py-2 rounded-xl font-bold text-sm flex flex-col items-center justify-center ${
-                      count > 0
+                      doneToday
+                        ? 'bg-gray-200 text-gray-500'
+                        : count > 0
                         ? 'bg-purple-500 text-white active:bg-purple-600'
                         : 'bg-green-50 text-green-700 border border-green-400 active:bg-green-100'
                     }`}
                   >
-                    <span>＋ 配布記録: {f}</span>
+                    <span>{doneToday ? `✓ 今日は配布済み: ${f}` : `＋ 配布記録: ${f}`}</span>
                     {count > 0 && (
                       <span className="text-[11px] font-normal opacity-90">
                         これまで{count}回{lastDate ? `・最終 ${lastDate}` : ''}

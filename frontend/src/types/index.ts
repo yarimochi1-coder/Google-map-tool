@@ -74,6 +74,8 @@ export interface SyncQueueItem {
   data: Partial<Property> & { id: string };
   timestamp: number;
   retryCount: number;
+  nextRetryAt?: number; // 送信に失敗したとき、次に送り直してよい時刻（ms）
+  lastError?: string;
 }
 
 export interface StatusConfig {

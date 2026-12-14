@@ -282,22 +282,23 @@ function MapContent({
   // （ズーム/パン中の毎フレーム再レンダリングを防ぐ）
 
   // Capture accurate lat/lng from Google Maps events
-  const lastMapLatLng = useRef<{ lat: number; lng: number } | null>(null);
+  // at = 記録した時刻。長押しより前の古い位置を使うと、前のピンと同じ場所に新しいピンが立ってしまう
+  const lastMapLatLng = useRef<{ lat: number; lng: number; at: number } | null>(null);
 
   useEffect(() => {
     if (!map) return;
     const listeners = [
       // PC: mousemove gives continuous accurate coordinates
       map.addListener('mousemove', (e: google.maps.MapMouseEvent) => {
-        if (e.latLng) lastMapLatLng.current = { lat: e.latLng.lat(), lng: e.latLng.lng() };
+        if (e.latLng) lastMapLatLng.current = { lat: e.latLng.lat(), lng: e.latLng.lng(), at: Date.now() };
       }),
       // Both PC & mobile: mousedown fires on touch start too
       map.addListener('mousedown', (e: google.maps.MapMouseEvent) => {
-        if (e.latLng) lastMapLatLng.current = { lat: e.latLng.lat(), lng: e.latLng.lng() };
+        if (e.latLng) lastMapLatLng.current = { lat: e.latLng.lat(), lng: e.latLng.lng(), at: Date.now() };
       }),
       // Mobile: click gives accurate lat/lng (fires after touch)
       map.addListener('click', (e: google.maps.MapMouseEvent) => {
-        if (e.latLng) lastMapLatLng.current = { lat: e.latLng.lat(), lng: e.latLng.lng() };
+        if (e.latLng) lastMapLatLng.current = { lat: e.latLng.lat(), lng: e.latLng.lng(), at: Date.now() };
       }),
     ];
     return () => listeners.forEach((l) => google.maps.event.removeListener(l));
@@ -341,13 +342,13 @@ function MapContent({
       startPos = null;
     };
 
+    let pressStartedAt = 0;
+
     // Convert client (viewport) coords to lat/lng using map's overlay projection
     const clientToLatLng = (clientX: number, clientY: number): { lat: number; lng: number } | null => {
-      // Prefer Google Maps native event lat/lng (set by mousemove on PC)
-      if (lastMapLatLng.current) {
-        const r = lastMapLatLng.current;
-        return r;
-      }
+      // 今回の長押しで Google Maps が記録した位置だけを使う（古い位置は使わない）
+      const r = lastMapLatLng.current;
+      if (r && r.at >= pressStartedAt - 100) return { lat: r.lat, lng: r.lng };
       const proj = overlayRef.current?.getProjection();
       if (!proj) return null;
       const rect = mapDiv.getBoundingClientRect();
@@ -362,6 +363,7 @@ function MapContent({
       if (e.touches.length !== 1) { cancel(); return; }
       const t = e.touches[0];
       startPos = { x: t.clientX, y: t.clientY };
+      pressStartedAt = Date.now();
       const cx = t.clientX, cy = t.clientY;
       timer = setTimeout(() => {
         const coords = clientToLatLng(cx, cy);
@@ -384,6 +386,7 @@ function MapContent({
     const onMouseDown = (e: MouseEvent) => {
       if (e.button !== 0) return;
       startPos = { x: e.clientX, y: e.clientY };
+      pressStartedAt = Date.now();
       const cx = e.clientX, cy = e.clientY;
       timer = setTimeout(() => {
         const coords = clientToLatLng(cx, cy);
