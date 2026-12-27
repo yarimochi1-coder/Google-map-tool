@@ -3,13 +3,31 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Property } from '../src/types/index.ts';
 import { bucketOf, lastDistributedDay, toDay, todayDay } from '../src/lib/areaColor/dates.ts';
-import { buildSurfaces, type SourcePin } from '../src/lib/areaColor/surfaces.ts';
-import { sourcePins, surfacesFor } from '../src/lib/areaColor/fromProperties.ts';
+import { buildAreas, type SourcePin } from '../src/lib/areaColor/areas.ts';
+import { signature, sourcePins } from '../src/lib/areaColor/client.ts';
+import { surfaceAt } from '../src/lib/areaColor/surfaces.ts';
+import { buildRoadNet } from '../src/lib/areaColor/walk.ts';
 
 // 偽の場所（基準の点から東へ e メートル・北へ n メートル）
 const at = (e: number, n: number) => ({ lat: 34.6 + n / 110950, lng: 135.5 + e / 91630 });
 const pin = (e: number, n: number, day: number | null): SourcePin => ({ ...at(e, n), day });
 const D = toDay('2026/12/1')!;
+const TODAY = D + 10;
+
+// 偽の道路。[東, 北] の点を順につないだ線を、道路タイルと同じ形にする
+const road = (...points: [number, number][]) => {
+  // 50mごとに角を置く（短すぎる道は「敷地内の道」とみなされるため）
+  const all: [number, number][] = [points[0]];
+  for (let i = 1; i < points.length; i++) {
+    const [a, b] = [points[i - 1], points[i]];
+    const steps = Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 2);
+    for (let s = 1; s <= steps; s++) all.push([a[0] + ((b[0] - a[0]) * s) / steps, a[1] + ((b[1] - a[1]) * s) / steps]);
+  }
+  const ints = all.map(([e, n]) => [Math.round(at(e, n).lat * 1e5), Math.round(at(e, n).lng * 1e5)]);
+  return ints.flatMap((p, i) => (i === 0 ? p : [p[0] - ints[i - 1][0], p[1] - ints[i - 1][1]]));
+};
+const straightRoad = buildRoadNet([[road([-100, 0], [900, 0])]]);
+const areaAt = (s: ReturnType<typeof buildAreas>, e: number, n: number) => surfaceAt(s, at(e, n).lat, at(e, n).lng);
 
 test('日数の区切り', () => {
   const cases = [
@@ -60,68 +78,82 @@ test('塗装済みと絶対無理は計算に入れない', () => {
   assert.deepEqual(pins.map((p) => p.day), [D, null]);
 });
 
-test('同じ日の近いピンは1つの面、遠いピンは別の面', () => {
-  const near = buildSurfaces([pin(0, 0, D), pin(45, 0, D)]);
-  assert.equal(near.surfaces.length, 1);
-  assert.equal(near.surfaces[0].count, 2);
-  // 間の場所も塗られている
-  const mid = at(22, 0);
-  assert.equal(near.find(mid.lat, mid.lng)?.day, D);
+test('歩いて500m以内なら1つの面、超えたら別の面', () => {
+  const near = buildAreas([pin(0, 0, D), pin(495, 0, D)], TODAY, straightRoad);
+  assert.equal(near.length, 1);
+  assert.equal(near[0].count, 2);
+  // 間の道も同じ色で埋まる
+  assert.equal(areaAt(near, 250, 0), near[0]);
 
-  const far = buildSurfaces([pin(0, 0, D), pin(120, 0, D)]);
-  assert.equal(far.surfaces.length, 2);
-  const gap = at(60, 0);
-  assert.equal(far.find(gap.lat, gap.lng), null);
+  const far = buildAreas([pin(0, 0, D), pin(510, 0, D)], TODAY, straightRoad);
+  assert.equal(far.length, 2);
+  assert.equal(areaAt(far, 250, 0), null);
 });
 
-test('日が違うピンは別の面で、1つの場所は1つの面だけ', () => {
-  const map = buildSurfaces([pin(0, 0, D), pin(20, 0, D - 40)]);
-  assert.deepEqual(map.surfaces.map((s) => s.day).sort(), [D - 40, D]);
-  const left = at(2, 0);
-  const right = at(18, 0);
-  assert.equal(map.find(left.lat, left.lng)?.day, D);
-  assert.equal(map.find(right.lat, right.lng)?.day, D - 40);
+test('直線では近くても、歩く道のりが500mを超えるならつながない（川の向こうなど）', () => {
+  // 南北に200m離れた2軒。道は東へ200m行った所の橋だけ → 歩くと600m
+  const detour = buildRoadNet([[road([0, 0], [200, 0], [200, 200], [0, 200])]]);
+  assert.equal(buildAreas([pin(0, 0, D), pin(0, 200, D)], TODAY, detour).length, 2);
+  // 橋が近ければ 400m でつながる
+  const bridge = buildRoadNet([[road([0, 0], [100, 0], [100, 200], [0, 200])]]);
+  assert.equal(buildAreas([pin(0, 0, D), pin(0, 200, D)], TODAY, bridge).length, 1);
 });
 
-test('未配布の灰色は家が集まる所だけ。離れた1軒は色を付けず、配った面にも飲み込まれない', () => {
-  const few = buildSurfaces([pin(0, 0, null), pin(20, 0, null)]);
-  assert.equal(few.surfaces.length, 0);
-
-  const many = buildSurfaces([pin(0, 0, null), pin(20, 0, null), pin(40, 0, null)]);
-  assert.equal(many.surfaces.length, 1);
-  assert.equal(many.surfaces[0].day, null);
-  assert.equal(many.surfaces[0].count, 3);
-
-  const lone = buildSurfaces([pin(0, 0, D), pin(30, 0, null)]);
-  const house = at(30, 0);
-  assert.equal(lone.find(house.lat, house.lng), null);
+test('高速道路の線を越える道は使わない', () => {
+  const lines = [[road([0, 0], [0, 200])], [road([-300, 0], [300, 0])], [road([-300, 200], [300, 200])]];
+  const houses = [pin(0, 0, D), pin(0, 200, D)];
+  assert.equal(buildAreas(houses, TODAY, buildRoadNet(lines)).length, 1);
+  assert.equal(buildAreas(houses, TODAY, buildRoadNet(lines, [road([-300, 101], [300, 101])])).length, 2);
 });
 
-test('面の輪は閉じた多角形で、文字の位置は面の中', () => {
-  // 四角く並べて、まん中に穴を作る
+test('道路データが使えない時は直線350mまで', () => {
+  assert.equal(buildAreas([pin(0, 0, D), pin(345, 0, D)], TODAY, null).length, 1);
+  assert.equal(buildAreas([pin(0, 0, D), pin(360, 0, D)], TODAY, null).length, 2);
+});
+
+test('間に別の日の家や未配布の家があれば、その色が残る', () => {
+  const areas = buildAreas(
+    [pin(0, 0, D), pin(400, 0, D), pin(130, 0, D - 30), pin(260, 0, null)],
+    TODAY, straightRoad,
+  );
+  assert.equal(areas.length, 3);
+  assert.equal(areaAt(areas, 0, 0)!.lastDay, D);
+  assert.equal(areaAt(areas, 130, 0)!.lastDay, D - 30);
+  assert.equal(areaAt(areas, 260, 0)!.lastDay, null);
+  // 両端の家は同じエリア（件数はエリア全部）
+  assert.equal(areaAt(areas, 400, 0), areaAt(areas, 0, 0));
+  assert.equal(areaAt(areas, 0, 0)!.count, 2);
+});
+
+test('配った家のすぐ隣の未配布の家は、灰色が残る', () => {
+  const pins = [pin(0, 0, D), pin(16, 0, null), pin(32, 0, D), pin(16, 16, D), pin(16, -16, D)];
+  const areas = buildAreas(pins, TODAY, straightRoad);
+  assert.equal(areaAt(areas, 16, 0)!.lastDay, null);
+  for (const [e, n] of [[0, 0], [32, 0]]) assert.equal(areaAt(areas, e, n)!.lastDay, D);
+});
+
+test('60日以上は日が違っても1つのエリア。60日未満は日ごと', () => {
+  const old = buildAreas([pin(0, 0, TODAY - 60), pin(200, 0, TODAY - 200)], TODAY, straightRoad);
+  assert.equal(old.length, 1);
+  assert.deepEqual([old[0].firstDay, old[0].lastDay, old[0].count], [TODAY - 200, TODAY - 60, 2]);
+  const recent = buildAreas([pin(0, 0, TODAY - 58), pin(200, 0, TODAY - 59)], TODAY, straightRoad);
+  assert.equal(recent.length, 2);
+});
+
+test('面の穴は外とみなし、文字の位置は面の中', () => {
+  // 大きな四角く並んだ家。まん中（どの家からも100m超）は塗らない
   const pins: SourcePin[] = [];
-  for (let i = 0; i <= 200; i += 40) pins.push(pin(i, 0, D), pin(i, 200, D), pin(0, i, D), pin(200, i, D));
-  const map = buildSurfaces(pins);
-  assert.equal(map.surfaces.length, 1);
-  const s = map.surfaces[0];
-  assert.equal(s.rings.length, 2);
-  const area = (r: { lat: number; lng: number }[]) =>
-    r.reduce((sum, p, i) => {
-      const q = r[(i + 1) % r.length];
-      return sum + (p.lng * q.lat - q.lng * p.lat);
-    }, 0);
-  // 外周と穴は向きが逆（Google マップが穴として描くために必要）
-  assert.ok(area(s.rings[0]) > 0 && area(s.rings[1]) < 0);
-  assert.equal(map.find(s.label.lat, s.label.lng), s);
-  const center = at(100, 100);
-  assert.equal(map.find(center.lat, center.lng), null);
+  for (let i = 0; i <= 600; i += 40) pins.push(pin(i, 0, D), pin(i, 600, D), pin(0, i, D), pin(600, i, D));
+  const areas = buildAreas(pins, TODAY, null);
+  assert.equal(areas.length, 1);
+  assert.equal(areaAt(areas, 300, 300), null);
+  assert.equal(surfaceAt(areas, areas[0].label.lat, areas[0].label.lng), areas[0]);
 });
 
-test('同じ中身なら作り直さず、配ったら色が変わる', () => {
-  const a = property({ ...at(0, 0), flyer_distributed: '2026/9/1' });
-  const first = surfacesFor([a]);
-  assert.equal(surfacesFor([{ ...a, memo: 'x' }]), first);
-  const after = surfacesFor([{ ...a, flyer_distributed: '2026/12/1' }]);
-  assert.notEqual(after, first);
-  assert.equal(after.surfaces[0].day, D);
+test('配った日や今日の日付が変わった時だけ作り直す', () => {
+  const a = property({ flyer_distributed: '2026/9/1' });
+  const key = (p: Property, today: number) => signature(sourcePins([p]), today);
+  assert.equal(key({ ...a, memo: 'x' }, TODAY), key(a, TODAY));
+  assert.notEqual(key({ ...a, flyer_distributed: '2026/12/1' }, TODAY), key(a, TODAY));
+  assert.notEqual(key(a, TODAY + 1), key(a, TODAY));
 });

@@ -1,21 +1,26 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useMap, useMapsLibrary } from '@vis.gl/react-google-maps';
 import type { Property } from '../types';
 import { BUCKETS, ageText, bucketOf, dayText, todayDay } from '../lib/areaColor/dates';
-import { surfacesFor } from '../lib/areaColor/fromProperties';
-import type { Surface } from '../lib/areaColor/surfaces';
+import { areasFor, type AreaResult } from '../lib/areaColor/client';
+import { surfaceAt, type Surface } from '../lib/areaColor/surfaces';
 
 const WIDEN_BELOW_ZOOM = 15; // これより引いたら、面の線を太くして小さな面も見えるようにする
 const TEXT_MIN_ZOOM = 16; // これ以上拡大したら面の上に文字を出す
 const TEXT_GAP_PX = 64; // 文字どうしが重ならない間隔
 const LONG_PRESS_MS = 450; // これ以上押したあとの click はピンの追加なので、面の説明は出さない
 
-const ageOf = (s: Surface, today: number) => (s.day === null ? null : Math.max(0, today - s.day));
+// 色は、エリアの中でいちばん新しく配った日で決める（60日以上をまとめたエリアは、どの日でも赤）
+const ageOf = (s: Surface, today: number) => (s.lastDay === null ? null : Math.max(0, today - s.lastDay));
+const labelText = (age: number | null) => (age === null ? '未配布' : bucketOf(age) === 'old' ? BUCKETS.old.label : ageText(age));
 
-// 近くでは白い細い線で面を区切り、引いた地図では同じ色の太い線で面を大きく見せる
-function strokeFor(zoom: number, bucket: { color: string }) {
-  return zoom < WIDEN_BELOW_ZOOM
-    ? { strokeColor: bucket.color, strokeOpacity: 0.6, strokeWeight: 4 }
+// 近くでは細い線で面を区切り、引いた地図では太い線で面を大きく見せる。
+// 配っていない面は、配った面の中にあっても見落とさないように濃い線で囲む
+function strokeFor(zoom: number, age: number | null) {
+  const wide = zoom < WIDEN_BELOW_ZOOM;
+  if (age === null) return { strokeColor: '#1f2937', strokeOpacity: 0.9, strokeWeight: wide ? 3 : 2 };
+  return wide
+    ? { strokeColor: BUCKETS[bucketOf(age)].color, strokeOpacity: 0.6, strokeWeight: 4 }
     : { strokeColor: '#ffffff', strokeOpacity: 0.7, strokeWeight: 1 };
 }
 
@@ -30,7 +35,24 @@ export function AreaColorLayer({ properties, on, onToggle }: {
   const [picked, setPicked] = useState<{ surface: Surface; from: object } | null>(null);
   const [today, setToday] = useState(() => todayDay());
 
-  const result = useMemo(() => (on ? surfacesFor(properties) : null), [on, properties]);
+  const [computed, setComputed] = useState<AreaResult | null>(null);
+  const [failed, setFailed] = useState(false);
+  const result = on ? computed : null;
+
+  // 作り直している間は、前の面を出したままにする
+  useEffect(() => {
+    if (!on) return;
+    let current = true;
+    areasFor(properties, today).then(
+      (r) => {
+        if (!current) return;
+        setComputed(r);
+        setFailed(false);
+      },
+      () => { if (current) setFailed(true); },
+    );
+    return () => { current = false; };
+  }, [on, properties, today]);
 
   // ホーム画面のアプリは開いたまま日付をまたぐので、戻ってきたときや同期のときに日数を数え直す
   useEffect(() => {
@@ -50,10 +72,12 @@ export function AreaColorLayer({ properties, on, onToggle }: {
       return new google.maps.Polygon({
         map,
         paths: s.rings,
+        // 配っていない面の線は、隣の面の線より上に出す
+        zIndex: s.lastDay === null ? 2 : 1,
         clickable: false, // 押した判定は地図の click で行う（長押しのピン追加を邪魔しない）
         fillColor: bucket.color,
         fillOpacity: bucket.fillOpacity,
-        ...strokeFor(map.getZoom() ?? 17, bucket),
+        ...strokeFor(map.getZoom() ?? 17, ageOf(s, today)),
       });
     });
     let wide = (map.getZoom() ?? 17) < WIDEN_BELOW_ZOOM;
@@ -61,7 +85,7 @@ export function AreaColorLayer({ properties, on, onToggle }: {
       const zoom = map.getZoom() ?? 17;
       if (wide === zoom < WIDEN_BELOW_ZOOM) return;
       wide = !wide;
-      polygons.forEach((p, i) => p.setOptions(strokeFor(zoom, BUCKETS[bucketOf(ageOf(result.surfaces[i], today))])));
+      polygons.forEach((p, i) => p.setOptions(strokeFor(zoom, ageOf(result.surfaces[i], today))));
     });
     return () => {
       google.maps.event.removeListener(listener);
@@ -92,7 +116,7 @@ export function AreaColorLayer({ properties, on, onToggle }: {
         placed.push(s.label);
         const age = ageOf(s, today);
         const el = document.createElement('div');
-        el.textContent = age === null ? '未配布' : ageText(age);
+        el.textContent = labelText(age);
         el.style.cssText = 'pointer-events:none;background:rgba(255,255,255,.92);color:#111;font-size:11px;font-weight:700;line-height:1;padding:3px 5px;border-radius:6px;white-space:nowrap;transform:translateY(50%);';
         el.style.border = `2px solid ${BUCKETS[bucketOf(age)].color}`;
         markers.push(new markerLib.AdvancedMarkerElement({ map, position: s.label, content: el, zIndex: -1 }));
@@ -115,7 +139,7 @@ export function AreaColorLayer({ properties, on, onToggle }: {
     div.addEventListener('pointerdown', down, true);
     const listener = map.addListener('click', (e: google.maps.MapMouseEvent) => {
       if (!e.latLng || (downAt && Date.now() - downAt >= LONG_PRESS_MS)) return;
-      const surface = result.find(e.latLng.lat(), e.latLng.lng());
+      const surface = surfaceAt(result.surfaces, e.latLng.lat(), e.latLng.lng());
       setPicked(surface ? { surface, from: result } : null);
     });
     return () => {
@@ -141,15 +165,17 @@ export function AreaColorLayer({ properties, on, onToggle }: {
           className="bg-white rounded-xl shadow-lg px-3 py-2 text-left border-l-8"
           style={{ borderColor: BUCKETS[bucketOf(shownAge)].color }}
         >
-          {shown.day === null ? (
+          {shown.lastDay === null ? (
             <span className="block text-sm font-bold text-gray-800">まだ配っていない</span>
           ) : (
             <>
-              <span className="block text-sm font-bold text-gray-800">{ageText(shownAge!)}に配布</span>
-              <span className="block text-xs text-gray-600">最後に配った日 {dayText(shown.day)}</span>
+              <span className="block text-sm font-bold text-gray-800">{labelText(shownAge)}{bucketOf(shownAge) === 'old' ? '前' : ''}に配布</span>
+              <span className="block text-xs text-gray-600">
+                最後に配った日 {shown.firstDay === shown.lastDay ? '' : `${dayText(shown.firstDay!)}〜`}{dayText(shown.lastDay)}
+              </span>
             </>
           )}
-          <span className="block text-xs text-gray-600">この面の家 {shown.count}件 ✕</span>
+          <span className="block text-xs text-gray-600">このエリアの家 {shown.count}件 ✕</span>
         </button>
       )}
       {on && (
@@ -167,7 +193,7 @@ export function AreaColorLayer({ properties, on, onToggle }: {
         aria-pressed={on}
         className={`h-12 px-4 rounded-full shadow-lg text-xs font-bold active:scale-95 ${on ? 'bg-blue-500 text-white' : 'bg-white text-gray-600'}`}
       >
-        配布の色 {on ? 'ON' : 'OFF'}
+        配布の色 {!on ? 'OFF' : failed ? '失敗' : computed ? 'ON' : '計算中…'}
       </button>
     </div>
   );
