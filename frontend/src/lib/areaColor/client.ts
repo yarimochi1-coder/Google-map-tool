@@ -8,8 +8,12 @@ export interface AreaResult {
   roadsOk: boolean; // false = 道路データが読めず、直線で測った所がある
 }
 
+// 色分けは全員分のピンで作る（ほかの人には自分のピンしか見えないが、配った所は全員に分かるように）。
+// 受け取る項目をここで絞り、名前・住所・メモ・担当者は色分けの中に持ち込まない
+export type AreaProperty = Pick<Property, 'lat' | 'lng' | 'status' | 'flyer_name' | 'flyer_distributed'>;
+
 // 塗装済みと絶対無理の家は、日数の計算に入れない
-export function sourcePins(properties: Property[]): SourcePin[] {
+export function sourcePins(properties: AreaProperty[]): SourcePin[] {
   const pins: SourcePin[] = [];
   for (const p of properties) {
     if (p.status === 'completed' || p.status === 'impossible') continue;
@@ -55,7 +59,7 @@ function run(pins: SourcePin[], today: number): Promise<AreaResult> {
 }
 
 // 同じ中身なら作り直さない（5分ごとの同期や画面の切り替えのたびに計算しないように）
-export function areasFor(properties: Property[], today: number): Promise<AreaResult> {
+export function areasFor(properties: AreaProperty[], today: number): Promise<AreaResult> {
   const pins = sourcePins(properties);
   const key = signature(pins, today);
   if (last?.key !== key) {

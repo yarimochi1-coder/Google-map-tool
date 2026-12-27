@@ -5,6 +5,7 @@ import type { Property } from '../src/types/index.ts';
 import { bucketOf, lastDistributedDay, toDay, todayDay } from '../src/lib/areaColor/dates.ts';
 import { buildAreas, type SourcePin } from '../src/lib/areaColor/areas.ts';
 import { signature, sourcePins } from '../src/lib/areaColor/client.ts';
+import { filterByStaff } from '../src/lib/permissions.ts';
 import { surfaceAt } from '../src/lib/areaColor/surfaces.ts';
 import { buildRoadNet } from '../src/lib/areaColor/walk.ts';
 
@@ -156,4 +157,27 @@ test('配った日や今日の日付が変わった時だけ作り直す', () =>
   assert.equal(key({ ...a, memo: 'x' }, TODAY), key(a, TODAY));
   assert.notEqual(key({ ...a, flyer_distributed: '2026/12/1' }, TODAY), key(a, TODAY));
   assert.notEqual(key(a, TODAY + 1), key(a, TODAY));
+});
+
+test('ほかの人の名前でも色は全員分。ピンは自分の分だけで、面の中身に名前や住所は入らない', () => {
+  const secret = { name: '偽の名前', address: '偽の住所', memo: '偽のメモ' };
+  const all = [
+    property({ ...at(0, 0), ...secret, staff: '有持', flyer_distributed: '2026/12/1' }),
+    property({ ...at(30, 0), ...secret, staff: '', flyer_distributed: '2026/12/1' }),
+    property({ ...at(2000, 0), ...secret, staff: '偽の担当', flyer_distributed: '2026/11/1' }),
+  ];
+  const mine = filterByStaff(all, '偽の担当');
+  assert.equal(mine.length, 1);
+  assert.equal(filterByStaff(all, '有持'), all);
+  // 色分けには全員分を渡す → 有持さんと同じ面になる
+  const areas = buildAreas(sourcePins(all), TODAY, null);
+  assert.deepEqual(areas.map((s) => s.count).sort(), [1, 2]);
+  const text = JSON.stringify([sourcePins(all), areas]);
+  for (const word of [...Object.values(secret), '有持', '偽の担当']) assert.ok(!text.includes(word), word);
+});
+
+test('ほかの人が配ると、読み込み直した一覧で作り直しになる', () => {
+  const before = [property({ staff: '偽の担当' })];
+  const after = [{ ...before[0], flyer_distributed: '2026/12/1' }];
+  assert.notEqual(signature(sourcePins(after), TODAY), signature(sourcePins(before), TODAY));
 });
