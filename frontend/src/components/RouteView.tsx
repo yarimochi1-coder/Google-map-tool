@@ -281,7 +281,9 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
   const lengthOf = (key: string) => membership.find((g) => g.key === key)?.meters;
   const stops = groups.filter((g) => !g.small);
   const smalls = groups.filter((g) => g.small);
-  const smallLeft = smalls.reduce((s, g) => s + g.pins.filter((p) => !p.done).length, 0);
+  // 残りの件数には、飛ばした家と行かない家を入れない
+  const isLeft = (p: Pin) => !p.done && !saved.skipped.includes(p.id) && !saved.excluded?.includes(p.id);
+  const smallLeft = smalls.reduce((s, g) => s + g.pins.filter(isLeft).length, 0);
   // 車を停める所が1つだけなら、一覧を挟まずに地図へ進む
   const single = stops.length === 1;
 
@@ -299,7 +301,7 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
   const nextIndex = route ? route.ids.findIndex((id) => byId.get(id)?.done === false && !skipped.has(id) && !excluded.has(id)) : -1;
   const next = route && nextIndex >= 0 ? byId.get(route.ids[nextIndex])! : null;
   const remaining = group?.pins.filter((p) => !p.done && !skipped.has(p.id) && !excluded.has(p.id)) ?? [];
-  const todo = group?.pins.filter((p) => !p.done && !excluded.has(p.id)) ?? []; // 組み直すときは、飛ばした家も入れる
+  const todo = remaining; // 組み直すときも、飛ばした家は入れない（「戻す」を押した時だけ戻る）
   const remainingMeters = route && nextIndex >= 0 ? route.legs.slice(nextIndex).reduce((s, l) => s + l.meters, 0) : 0;
   const skippedHere = group?.pins.filter((p) => skipped.has(p.id) && !excluded.has(p.id) && !p.done) ?? [];
   const excludedHere = group?.pins.filter((p) => excluded.has(p.id) && !p.done) ?? [];
@@ -321,10 +323,7 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
         const fresh = await requestRoute(from!, todo, car);
         const byIds = new globalThis.Map(todo.map((p) => [p.id, p]));
         const ordered = (ids: string[]) => ids.map((id) => byIds.get(id)!);
-        // 今の順番のまま回ると、飛ばした家は最後に車からもう一度回ることになる
-        const planned = ordered(route!.ids.filter((id) => byIds.has(id) && !skipped.has(id)));
-        let now = await requestMeasure([from!, ...planned, car]);
-        if (skippedHere.length) now += (await requestRoute(car, skippedHere, car)).meters;
+        const now = await requestMeasure([from!, ...ordered(route!.ids.filter((id) => byIds.has(id))), car]);
         const after = await requestMeasure([from!, ...ordered(fresh.ids), car]);
         if (alive) setSuggestion({ sig, meters: now - after });
       } catch { /* 提案は出さないだけ */ }
@@ -352,8 +351,7 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
         meters += head.legs[0].meters;
       }
       if (!r.roadsOk) setError('道路のデータを読み込めなかったので、直線の所があります');
-      // 道順に入れた家は、飛ばした扱いを解く
-      setSaved((s) => ({ ...s, car, route: { ids, legs, meters }, skipped: s.skipped.filter((id) => !ids.includes(id)) }));
+      setSaved((s) => ({ ...s, car, route: { ids, legs, meters } }));
       setFitStamp(`route-${Date.now()}`);
     } catch (e) {
       setError(e instanceof Error ? e.message : '道順を作れませんでした');
@@ -463,10 +461,19 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
 
   const restoreSkipped = () => {
     if (!saved.car || !userPosition) return;
-    replan(userPosition, saved.car, todo);
+    const ids = new Set(skippedHere.map((p) => p.id));
+    setSaved((s) => ({ ...s, skipped: s.skipped.filter((id) => !ids.has(id)) }));
+    replan(userPosition, saved.car, [...remaining, ...skippedHere]);
   };
 
-  /** 今いる場所から、残り全部（飛ばした家も）で組み直す。直後は元の順番に戻せる */
+  /** 飛ばした1軒を戻して、道順に入れ直す */
+  const restore = (pin: Pin) => {
+    setSaved((s) => ({ ...s, skipped: s.skipped.filter((id) => id !== pin.id) }));
+    setTapped(null);
+    if (from && saved.car && route) replan(from, saved.car, [...remaining, pin]);
+  };
+
+  /** 今いる場所から、残り（飛ばした家を除く）で組み直す。直後は元の順番に戻せる */
   const reorder = async () => {
     if (!from || !saved.car || !route) return;
     const before = { route, skipped: saved.skipped };
@@ -587,7 +594,7 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
 
   if (!group) {
     const counted = stops.reduce((s, g) => s + g.pins.length, 0);
-    const left = stops.reduce((s, g) => s + g.pins.filter((p) => !p.done).length, 0);
+    const left = stops.reduce((s, g) => s + g.pins.filter(isLeft).length, 0);
     const walk = stops;
     const known = walk.every((g) => lengthOf(g.key) !== undefined);
     const meters = walk.reduce((s, g) => s + (lengthOf(g.key) ?? 0), 0);
@@ -607,7 +614,7 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
           <button onClick={() => setChoosing(true)} className="w-full min-h-12 rounded-xl font-bold text-sm bg-white text-blue-600 shadow-sm active:bg-gray-100">別の候補を見る</button>
           {grouping && <p className="text-center text-sm font-bold text-blue-500 py-4">回る順を準備しています…</p>}
           {stops.map((g, i) => {
-            const rest = g.pins.filter((p) => !p.done).length;
+            const rest = g.pins.filter(isLeft).length;
             const len = lengthOf(g.key);
             const e = len !== undefined ? estimate(g.pins.length, len) : null;
             return (
@@ -618,7 +625,7 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
                 <span className="min-w-0">
                   <span className="block text-base font-bold">{nameOf(g.key)}</span>
                   <span className="block text-sm font-bold text-gray-700">残り{rest}件</span>
-                  <span className="block my-0.5"><RedCounts red={g.pins.filter((p) => p.red && !p.done).length} yellow={g.pins.filter((p) => !p.red && !p.done).length} /></span>
+                  <span className="block my-0.5"><RedCounts red={g.pins.filter((p) => p.red && isLeft(p)).length} yellow={g.pins.filter((p) => !p.red && isLeft(p)).length} /></span>
                   <span className="block text-xs text-gray-500">
                     {e ? `全${g.pins.length}件・歩き${formatMeters(len!)}・${formatMinutes(e.minutes)}` : `全${g.pins.length}件・距離を計算中…`}
                     {e?.sparse && <span className="text-orange-600 font-bold">・家が離れています</span>}
@@ -635,7 +642,7 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
               {openSmall && smalls.map((g) => (
                 <button key={g.key} data-leftover onClick={() => { setPeek(g.key); setTapped(null); setUndo(null); setError(''); setFitStamp(`peek-${g.key}-${Date.now()}`); }}
                   className="w-full min-h-12 text-left px-3 border-t border-gray-100 text-sm text-gray-600 active:bg-gray-100">
-                  {g.far ? `離れた家（${nameOf(g.key)}）` : nameOf(g.key)} {g.pins.filter((p) => !p.done).length}件・地図で見る ›
+                  {g.far ? `離れた家（${nameOf(g.key)}）` : nameOf(g.key)} {g.pins.filter(isLeft).length}件・地図で見る ›
                 </button>
               ))}
             </div>
@@ -648,7 +655,7 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
 
   const number = stops.findIndex((g) => g.key === group.key) + 1;
   const time = estimate(remaining.length, group.far ? 0 : remainingMeters);
-  const nextGroup = stops.find((g) => g.key !== group.key && g.pins.some((p) => !p.done));
+  const nextGroup = stops.find((g) => g.key !== group.key && g.pins.some(isLeft));
 
   return (
     <div className="absolute inset-0 flex flex-col">
@@ -754,6 +761,9 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
                 <button className={`${big} flex-[2] bg-green-500 text-white`} disabled={busy} onClick={() => record(tappedPin)}>✓ この家に配った</button>
               </div>
             )}
+            {!tappedPin.done && skipped.has(tappedPin.id) && (
+              <button className={`${small} w-full`} disabled={busy} onClick={() => restore(tappedPin)}>飛ばしたこの家を戻す</button>
+            )}
             {!tappedPin.done && route && byId.has(tappedPin.id) && !excluded.has(tappedPin.id) && (
               <button className={`${small} w-full`} onClick={() => exclude(tappedPin)}>今日はこの家には行かない</button>
             )}
@@ -796,7 +806,7 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
             {suggested > 0 && (
               <div className="flex gap-1">
                 <button onClick={reorder} disabled={busy} className="min-h-12 flex-1 rounded-xl border border-blue-300 bg-blue-50 px-2 text-xs font-bold text-blue-700">
-                  今いる場所から組み直す（{skippedHere.length > 0 && `飛ばした${skippedHere.length}件も入れます・`}約{formatMeters(suggested)}短くなります）
+                  今いる場所から組み直す（約{formatMeters(suggested)}短くなります）
                 </button>
                 <button onClick={() => setSnoozed(true)} aria-label="提案を閉じる" className="min-h-12 w-12 shrink-0 rounded-xl bg-gray-100 text-gray-500 font-bold">×</button>
               </div>
