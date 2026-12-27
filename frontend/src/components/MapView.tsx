@@ -117,6 +117,7 @@ function inBox(box: ViewBox, lat: number, lng: number): boolean {
 
 interface MapViewProps {
   properties: Property[];
+  allProperties: Property[]; // エリアの色分けだけに使う全員分
   layerPins: LayerPin[];
   isOnline: boolean;
   isSyncing: boolean;
@@ -129,6 +130,7 @@ interface MapViewProps {
 
 function MapContent({
   properties,
+  allProperties,
   layerPins,
   isOnline,
   isSyncing,
@@ -487,7 +489,7 @@ function MapContent({
       </Map>
 
       {/* 配ってからの日数でエリアを色分け */}
-      <AreaColorLayer properties={properties} on={areaOn} onToggle={toggleArea} />
+      <AreaColorLayer properties={allProperties} on={areaOn} onToggle={toggleArea} />
 
       {/* Layer toggle button */}
       <button
