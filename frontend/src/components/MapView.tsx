@@ -14,8 +14,10 @@ const LAYER_STYLES = {
 } as const;
 import { SearchBar } from './SearchBar';
 import { SyncIndicator } from './SyncIndicator';
+import { AreaColorLayer } from './AreaColorLayer';
 import { useGeolocation } from '../hooks/useGeolocation';
 import { useDeviceHeading } from '../hooks/useDeviceHeading';
+import { useAreaColorOn } from '../hooks/useAreaColorOn';
 
 const API_KEY = import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string;
 const MAP_ID = import.meta.env.VITE_GOOGLE_MAPS_MAP_ID as string;
@@ -24,6 +26,9 @@ const MAP_ID = import.meta.env.VITE_GOOGLE_MAPS_MAP_ID as string;
 const NAME_LABEL_MIN_ZOOM = 16;
 // フルサイズピンを表示するズーム閾値（これ以上でフル、未満でドット）
 const FULL_PIN_MIN_ZOOM = 14;
+// エリアの色分け中は、大きいピンが面を隠すので、引いたら早めにドットにして、さらに引いたら隠す
+const AREA_FULL_PIN_MIN_ZOOM = 17;
+const AREA_PIN_MIN_ZOOM = 16;
 // 画面外のピンも少し先まで描いておく割合（少し動かしただけでピンが出たり消えたりしないように）
 const BOUNDS_PADDING = 0.25;
 // ドット表示のとき、この大きさ(px)の升目ごとに1個だけ描く。ドットは10pxなので見た目はほぼ変わらず、描く数を大きく減らせる
@@ -142,6 +147,7 @@ function MapContent({
   const [showOurWork, setShowOurWork] = useState(true);
   const [showTarget, setShowTarget] = useState(true);
   const [showLayerPanel, setShowLayerPanel] = useState(false);
+  const [areaOn, toggleArea] = useAreaColorOn();
   // Add mode: which type of pin to add on long press
   const [addMode, setAddMode] = useState<'visit' | 'our_work' | 'target'>('visit');
 
@@ -246,7 +252,8 @@ function MapContent({
     };
   }, [bounds]);
 
-  const isDot = zoom < FULL_PIN_MIN_ZOOM;
+  const isDot = zoom < (areaOn ? AREA_FULL_PIN_MIN_ZOOM : FULL_PIN_MIN_ZOOM);
+  const showPins = showVisit && !(areaOn && zoom < AREA_PIN_MIN_ZOOM);
   const showLabel = zoom >= NAME_LABEL_MIN_ZOOM;
 
   // 表示範囲内のピンだけ描画。ドット表示のときは重なって見えないピンを間引く
@@ -450,7 +457,7 @@ function MapContent({
         style={{ width: '100%', height: '100%' }}
       >
         {/* Visit markers (個別表示・ズームによってドット/フルピン切替) */}
-        {showVisit && visibleProperties.map((p) => (
+        {showPins && visibleProperties.map((p) => (
           <PropertyMarker key={p.id} property={p} isDot={isDot} showLabel={showLabel} onSelect={onSelectProperty} />
         ))}
 
@@ -478,6 +485,9 @@ function MapContent({
           </AdvancedMarker>
         )}
       </Map>
+
+      {/* 配ってからの日数でエリアを色分け */}
+      <AreaColorLayer properties={properties} on={areaOn} onToggle={toggleArea} />
 
       {/* Layer toggle button */}
       <button
