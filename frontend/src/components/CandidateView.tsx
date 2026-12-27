@@ -9,6 +9,11 @@ import {
   cachedCandidates, fetchCandidates, prepare, distanceFrom, computedLabel, daysAgo, todayText, splitTitle,
   type CandidateData, type PreparedCandidate,
 } from '../lib/route/candidates';
+import { RedCounts } from './RedCounts';
+import { RED_COLOR, YELLOW_COLOR } from '../lib/route/red';
+import { centerOf } from '../lib/route/groups';
+import { nameGroups } from '../lib/route/townNames';
+import { useTowns } from '../lib/route/useTowns';
 
 const MAP_ID = import.meta.env.VITE_GOOGLE_MAPS_MAP_ID as string;
 
@@ -35,7 +40,8 @@ export function CandidateView({ properties, userName, userPosition, current, onC
   const [loading, setLoading] = useState(true);
   const [offline, setOffline] = useState(false);
   const [previewKey, setPreviewKey] = useState<string | null>(null);
-  const [lengths, setLengths] = useState<Record<string, { meters: number; stops: number; skipped: number }>>({});
+  const [lengths, setLengths] = useState<Record<string, { meters: number; stops: LatLng[][]; skipped: number; redSkipped: number }>>({});
+  const townOf = useTowns();
 
   const apply = useCallback((r: { data: CandidateData | null; offline: boolean }) => {
     setData(r.data); setOffline(r.offline); setLoading(false);
@@ -55,8 +61,9 @@ export function CandidateView({ properties, userName, userPosition, current, onC
         if (!alive) return;
         const meters = r.meters.reduce((s, m) => s + m, 0);
         // 配り漏れ（少ない所）の、まだ配る家の数
-        const skipped = r.groups.filter((g) => g.small).reduce((s, g) => s + g.members.filter((i) => !c.pins[i].doneToday).length, 0);
-        setLengths((l) => ({ ...l, [`${c.key}:${c.pins.length}`]: { meters, stops: r.groups.filter((g) => !g.small).length, skipped } }));
+        const small = r.groups.filter((g) => g.small).flatMap((g) => g.members.map((i) => c.pins[i])).filter((p) => !p.doneToday);
+        const skipped = small.length, redSkipped = small.filter((p) => p.red).length;
+        setLengths((l) => ({ ...l, [`${c.key}:${c.pins.length}`]: { meters, stops: r.groups.filter((g) => !g.small).map((g) => g.members.map((i) => c.pins[i])), skipped, redSkipped } }));
       }
     })().catch(() => { /* 道路が読めないときは、朝の目安を出す */ });
     return () => { alive = false; };
@@ -69,10 +76,20 @@ export function CandidateView({ properties, userName, userPosition, current, onC
   };
   const skippedOf = (c: PreparedCandidate) => lengths[`${c.key}:${c.pins.length}`]?.skipped ?? 0;
   const countOf = (c: PreparedCandidate) => c.left - skippedOf(c);
+  // うち2か月以上空いた家（未配布も）。配り漏れと今日配った家は数えない
+  const redOf = (c: PreparedCandidate) =>
+    c.pins.filter((p) => p.red && !p.doneToday).length - (lengths[`${c.key}:${c.pins.length}`]?.redSkipped ?? 0);
   // 車を停める所が2か所以上あるときだけ出す
   const stopsText = (c: PreparedCandidate) => {
-    const stops = lengths[`${c.key}:${c.pins.length}`]?.stops ?? 1;
+    const stops = lengths[`${c.key}:${c.pins.length}`]?.stops.length ?? 1;
     return stops > 1 ? `車で${stops}か所` : '';
+  };
+  // 停める所ごとの町の名前（地図の下の説明に出す）
+  const stopNames = (c: PreparedCandidate) => {
+    const stops = lengths[`${c.key}:${c.pins.length}`]?.stops;
+    if (!townOf || !stops || stops.length < 2) return '';
+    const names = nameGroups(stops.map((pins, i) => ({ key: String(i), center: centerOf(pins), towns: pins.map(townOf) })));
+    return stops.map((pins, i) => `${names.get(String(i))} ${pins.length}件`).join(' ／ ');
   };
   const cityBadge = (title: string) => {
     const t = splitTitle(title);
@@ -114,7 +131,7 @@ export function CandidateView({ properties, userName, userPosition, current, onC
           >
             {preview.pins.map((p) => (
               <AdvancedMarker key={p.id} position={{ lat: p.lat, lng: p.lng }}>
-                <div data-candidate-pin className={`w-2.5 h-2.5 rounded-full border border-white ${p.doneToday ? 'bg-gray-400' : 'bg-blue-500'}`} style={{ transform: 'translateY(50%)' }} />
+                <div data-candidate-pin className={`w-2.5 h-2.5 rounded-full border border-white ${p.doneToday ? 'bg-gray-400' : ''}`} style={{ transform: 'translateY(50%)', background: p.doneToday ? undefined : p.red ? RED_COLOR : YELLOW_COLOR }} />
               </AdvancedMarker>
             ))}
             {userPosition && (
@@ -126,8 +143,10 @@ export function CandidateView({ properties, userName, userPosition, current, onC
         </div>
         <div className="bg-white border-t border-gray-200 p-3 space-y-2 safe-bottom">
           <p className="text-lg font-bold">{countOf(preview)}件<span className="text-sm text-gray-500 ml-2">{walkText(preview)}</span></p>
+          <p><RedCounts red={redOf(preview)} yellow={countOf(preview) - redOf(preview)} /></p>
           {skippedOf(preview) > 0 && <p className="text-xs font-bold text-gray-500">配り漏れ {skippedOf(preview)}件（次に回します）</p>}
           {stopsText(preview) && <p className="text-sm font-bold text-blue-700">{stopsText(preview)}に車を停めて回ります</p>}
+          {stopNames(preview) && <p className="text-xs font-bold text-gray-700">{stopNames(preview)}</p>}
           <p className="text-xs text-gray-500">{lastText(preview)}・{distanceText(userPosition, preview)}・絶対無理{preview.ng}件（別）</p>
           {preview.others.length > 0 && <p className="text-xs font-bold text-orange-600">{preview.others.join('・')}さんが今日この辺りを選んでいます</p>}
           <button onClick={() => onChoose(preview)} disabled={!preview.left} className={`${big} w-full bg-blue-500 text-white`}>ここに決める</button>
@@ -168,10 +187,11 @@ export function CandidateView({ properties, userName, userPosition, current, onC
             onClick={() => { onInteract(); setPreviewKey(c.key); }}
             className="w-full text-left bg-white rounded-xl shadow-sm p-4 flex gap-3 active:bg-gray-100"
           >
-            <span className={`w-10 h-10 shrink-0 rounded-full flex items-center justify-center text-white font-bold ${c.nearlyDone ? 'bg-gray-400' : 'bg-blue-500'}`}>{i + 1}</span>
+            <span className={`w-10 h-10 shrink-0 rounded-full flex items-center justify-center text-white font-bold ${c.nearlyDone ? 'bg-gray-400' : ''}`} style={c.nearlyDone ? undefined : redOf(c) * 2 >= countOf(c) ? { background: RED_COLOR } : { background: YELLOW_COLOR, color: '#111827' }}>{i + 1}</span>
             <span className="min-w-0">
               <span className="block text-base font-bold">{cityBadge(c.title)}{splitTitle(c.title).towns}</span>
               <span className="block text-sm font-bold text-gray-700">{countOf(c)}件・{walkText(c)}</span>
+              <span className="block my-0.5"><RedCounts red={redOf(c)} yellow={countOf(c) - redOf(c)} /></span>
               {skippedOf(c) > 0 && <span className="block text-xs text-gray-500">配り漏れ {skippedOf(c)}件（次に回します）</span>}
               {stopsText(c) && <span className="block text-xs font-bold text-blue-700">{stopsText(c)}</span>}
               <span className="block text-xs text-gray-500">{lastText(c)}</span>
