@@ -2,37 +2,49 @@
 import { RoadGraph, type LatLng } from './graph.ts';
 import { planRoute, type Stop } from './plan.ts';
 import { walkGroups, type Group } from './groups.ts';
-import { tileKeysFor } from './tiles.ts';
+import { tileKeysFor, ROADS_VERSION, type RoadInfo } from './tiles.ts';
 
 const BASE = import.meta.env.BASE_URL;
 const tiles = new Map<string, number[][]>();
+const infos = new Map<string, RoadInfo>();
+const CACHE = `road-tiles-v${ROADS_VERSION}`;
+if ('caches' in self) caches.delete('road-tiles-v1').catch(() => {}); // 敷地の中の道が混ざった前の控え
 let graph: { keys: string; g: RoadGraph } | null = null;
 
-// 一度読んだ道路は端末に残す（次からは電波が弱くても線が出る）
-async function loadTile(key: string): Promise<boolean> {
-  if (tiles.has(key)) return true;
-  const url = `${BASE}roads/${key}.json`;
+// 一度読んだ道路は端末に残す（次からは電波が弱くても線が出る）。無いタイルは null、読めなければ undefined
+async function fetchJson<T>(url: string): Promise<T | null | undefined> {
   try {
-    const cache = 'caches' in self ? await caches.open('road-tiles-v1') : null;
+    const cache = 'caches' in self ? await caches.open(CACHE) : null;
     let res = await cache?.match(url);
     if (!res) {
       res = await fetch(url);
-      if (res.status === 404) { tiles.set(key, []); return true; }
-      if (!res.ok) return false;
+      if (res.status === 404) return null;
+      if (!res.ok) return undefined;
       await cache?.put(url, res.clone());
     }
-    tiles.set(key, await res.json());
-    return true;
+    return await res.json();
   } catch {
-    return false;
+    return undefined;
   }
+}
+
+async function loadTile(key: string): Promise<boolean> {
+  if (tiles.has(key)) return true;
+  const [road, info] = await Promise.all([
+    fetchJson<number[][]>(`${BASE}roads/${key}.json`),
+    fetchJson<RoadInfo>(`${BASE}roads-info/${key}.json`),
+  ]);
+  if (road === undefined || info === undefined) return false;
+  tiles.set(key, road ?? []);
+  if (info) infos.set(key, info);
+  return true;
 }
 
 async function graphFor(points: LatLng[]) {
   const keys = tileKeysFor(points).sort();
   const ok = (await Promise.all(keys.map(loadTile))).every(Boolean);
   const id = keys.filter((k) => tiles.has(k)).join(',');
-  if (graph?.keys !== id) graph = { keys: id, g: new RoadGraph(keys.map((k) => tiles.get(k) ?? [])) };
+  if (graph?.keys !== id) graph = { keys: id, g: new RoadGraph(keys.map((k) => tiles.get(k) ?? []), keys.map((k) => infos.get(k))) };
   return { g: graph.g, ok };
 }
 

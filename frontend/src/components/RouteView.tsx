@@ -15,6 +15,7 @@ import { metersBetween, type LatLng } from '../lib/route/graph';
 import { centerOf, driveOrder } from '../lib/route/groups';
 import { nameGroups, NO_TOWN } from '../lib/route/townNames';
 import { TOWN_CREDIT } from '../lib/route/towns';
+import { ROADS_VERSION } from '../lib/route/tiles';
 import { useTowns } from '../lib/route/useTowns';
 import { requestRoute, requestSummary, requestMeasure } from '../lib/route/client';
 import {
@@ -27,7 +28,7 @@ import { CandidateView } from './CandidateView';
 const API_KEY = import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string;
 const MAP_ID = import.meta.env.VITE_GOOGLE_MAPS_MAP_ID as string;
 
-const ROAD_CREDIT = '道路: 国土地理院ベクトルタイル提供実験（道路中心線）を加工して作成';
+const ROAD_CREDIT = '道路: 国土地理院ベクトルタイル提供実験（道路中心線）を加工して作成・© OpenStreetMap contributors';
 
 interface Pin extends LatLng { id: string; done: boolean; red: boolean }
 interface GroupView { key: string; far: boolean; small: boolean; pins: Pin[]; center: LatLng }
@@ -351,7 +352,7 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
         meters += head.legs[0].meters;
       }
       if (!r.roadsOk) setError('道路のデータを読み込めなかったので、直線の所があります');
-      setSaved((s) => ({ ...s, car, route: { ids, legs, meters } }));
+      setSaved((s) => ({ ...s, car, route: { ids, legs, meters, roads: ROADS_VERSION } }));
       setFitStamp(`route-${Date.now()}`);
     } catch (e) {
       setError(e instanceof Error ? e.message : '道順を作れませんでした');
@@ -803,7 +804,12 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
           </>
         ) : (
           <>
-            {suggested > 0 && (
+            {route.roads !== ROADS_VERSION && (
+              <button onClick={reorder} disabled={busy || !from} className="w-full min-h-11 rounded-xl border border-blue-300 bg-blue-50 px-2 text-xs font-bold text-blue-700">
+                歩ける道が新しくなりました。並べ直しますか
+              </button>
+            )}
+            {suggested > 0 && route.roads === ROADS_VERSION && (
               <div className="flex gap-1">
                 <button onClick={reorder} disabled={busy} className="min-h-12 flex-1 rounded-xl border border-blue-300 bg-blue-50 px-2 text-xs font-bold text-blue-700">
                   今いる場所から組み直す（約{formatMeters(suggested)}短くなります）
