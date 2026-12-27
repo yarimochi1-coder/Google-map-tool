@@ -16,6 +16,7 @@ import { centerOf, driveOrder } from '../lib/route/groups';
 import { nameGroups, NO_TOWN } from '../lib/route/townNames';
 import { TOWN_CREDIT } from '../lib/route/towns';
 import { ROADS_VERSION } from '../lib/route/tiles';
+import { useGoogleWalk } from '../lib/route/useGoogleWalk';
 import { useTowns } from '../lib/route/useTowns';
 import { requestRoute, requestSummary, requestMeasure } from '../lib/route/client';
 import {
@@ -174,6 +175,8 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
   const [openSmall, setOpenSmall] = useState(false);
   const [flyers, setFlyers] = useState(getActiveFlyers);
   const tapLock = useRef(0);
+  const googleWalk = useGoogleWalk();
+  const [googleProblem, setGoogleProblem] = useState('');
   const [menuOpen, setMenuOpen] = useState(() => { try { return localStorage.getItem(MENU_KEY) === 'open'; } catch { return false; } });
   const [oldUndo, setOldUndo] = useState<object | null>(null); // 時間がたった「取り消す」。メニューの中だけに残す
   const [suggestion, setSuggestion] = useState<{ sig: string; meters: number } | null>(null);
@@ -363,6 +366,15 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
       if (!r.roadsOk) setError('道路のデータを読み込めなかったので、直線の所があります');
       setSaved((s) => ({ ...s, car, route: { ids, legs, meters, roads: ROADS_VERSION } }));
       setFitStamp(`route-${Date.now()}`);
+      // まず端末の道で出し、Google の徒歩ルートが取れたら線と距離を差し替える（順番は変えない）
+      const byIds = new globalThis.Map([...rest, ...(first ? [first] : [])].map((p) => [p.id, p]));
+      const at = ({ lat, lng }: LatLng) => ({ lat, lng });
+      const walked = [start, ...ids.map((id) => byIds.get(id)!), car].map(at);
+      googleWalk?.(walked, legs)?.then(({ legs: found, problem }) => {
+        setGoogleProblem(problem);
+        setSaved((s) => (s.route && s.route.ids.join() === ids.join()
+          ? { ...s, route: { ...s.route, legs: found, meters: found.reduce((sum, l) => sum + l.meters, 0), google: problem === '' } } : s));
+      });
     } catch (e) {
       setError(e instanceof Error ? e.message : '道順を作れませんでした');
     } finally {
@@ -866,6 +878,9 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
         </button>
         {menuOpen && (
           <div className="max-h-[35vh] overflow-y-auto space-y-2">
+            {googleProblem && (
+              <p className="text-xs text-gray-500">{googleProblem === 'limit' ? 'Googleの道は、問い合わせの上限まで使いました。' : 'Googleの道は今使えません。'}端末の道で出しています。</p>
+            )}
             <p><RedCounts red={remaining.filter((p) => p.red).length} yellow={remaining.filter((p) => !p.red).length} /></p>
             {flyers.length > 0 && flyerPicker}
             {!peeked && !route && <p className="text-xs text-gray-500">車を停めた場所で押すと、そこから回って車に戻る順番が出ます。</p>}

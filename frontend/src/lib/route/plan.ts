@@ -4,7 +4,7 @@ import { orderStops } from './tour.ts';
 
 export interface Stop extends LatLng { id: string; red?: boolean } // red = 2か月以上空いた家
 export interface Leg { meters: number; line: LatLng[] }
-export interface Route { ids: string[]; legs: Leg[]; meters: number; roads?: number } // roads=道路データの版
+export interface Route { ids: string[]; legs: Leg[]; meters: number; roads?: number; google?: boolean } // google=線と距離が Google の徒歩ルート // roads=道路データの版
 
 /**
  * start=今いる所、end=最後に戻る所（車）。legs[i] は i番目の家へ向かう道、最後の1本は車へ戻る道。
