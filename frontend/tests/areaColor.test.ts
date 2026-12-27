@@ -111,7 +111,7 @@ test('面の輪は閉じた多角形で、文字の位置は面の中', () => {
       return sum + (p.lng * q.lat - q.lng * p.lat);
     }, 0);
   // 外周と穴は向きが逆（Google マップが穴として描くために必要）
-  assert.equal(Math.sign(area(s.rings[0])) * Math.sign(area(s.rings[1])), -1);
+  assert.ok(area(s.rings[0]) > 0 && area(s.rings[1]) < 0);
   assert.equal(map.find(s.label.lat, s.label.lng), s);
   const center = at(100, 100);
   assert.equal(map.find(center.lat, center.lng), null);

@@ -116,7 +116,15 @@ function traceRings(keys: number[], cells: Map<number, Cell>, comp: number): num
       rings.push(smooth(corners));
     }
   }
-  return rings;
+  // 外周（向きが正で面積がいちばん大きい輪）を先頭にする
+  return rings.sort((a, b) => signedArea(b) - signedArea(a));
+}
+
+function signedArea(ring: number[][]): number {
+  return ring.reduce((sum, [x, y], i) => {
+    const [nx, ny] = ring[(i + 1) % ring.length];
+    return sum + (x * ny - nx * y);
+  }, 0);
 }
 
 // 階段状の角を、辺の中点を結んで斜めの線にする。隣の面も同じ辺の中点を通るので、すき間や重なりは出ない。

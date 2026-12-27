@@ -5,26 +5,28 @@ import { BUCKETS, ageText, bucketOf, dayText, todayDay } from '../lib/areaColor/
 import { surfacesFor } from '../lib/areaColor/fromProperties';
 import type { Surface } from '../lib/areaColor/surfaces';
 
-const STORAGE_KEY = 'paint-map-area-color';
+const WIDEN_BELOW_ZOOM = 15; // これより引いたら、面の線を太くして小さな面も見えるようにする
 const TEXT_MIN_ZOOM = 16; // これ以上拡大したら面の上に文字を出す
 const TEXT_GAP_PX = 64; // 文字どうしが重ならない間隔
 const LONG_PRESS_MS = 450; // これ以上押したあとの click はピンの追加なので、面の説明は出さない
 
-function loadOn(): boolean {
-  try {
-    return localStorage.getItem(STORAGE_KEY) === '1';
-  } catch {
-    return false;
-  }
-}
-
 const ageOf = (s: Surface, today: number) => (s.day === null ? null : Math.max(0, today - s.day));
 
+// 近くでは白い細い線で面を区切り、引いた地図では同じ色の太い線で面を大きく見せる
+function strokeFor(zoom: number, bucket: { color: string }) {
+  return zoom < WIDEN_BELOW_ZOOM
+    ? { strokeColor: bucket.color, strokeOpacity: 0.6, strokeWeight: 4 }
+    : { strokeColor: '#ffffff', strokeOpacity: 0.7, strokeWeight: 1 };
+}
+
 // 配ってからの日数でエリアを色分けする。面と文字は Google マップに直接描く（地図を動かしても計算し直さない）
-export function AreaColorLayer({ properties }: { properties: Property[] }) {
+export function AreaColorLayer({ properties, on, onToggle }: {
+  properties: Property[];
+  on: boolean;
+  onToggle: () => void;
+}) {
   const map = useMap();
   const markerLib = useMapsLibrary('marker');
-  const [on, setOn] = useState(loadOn);
   const [picked, setPicked] = useState<{ surface: Surface; from: object } | null>(null);
   const [today, setToday] = useState(() => todayDay());
 
@@ -51,12 +53,20 @@ export function AreaColorLayer({ properties }: { properties: Property[] }) {
         clickable: false, // 押した判定は地図の click で行う（長押しのピン追加を邪魔しない）
         fillColor: bucket.color,
         fillOpacity: bucket.fillOpacity,
-        strokeColor: '#ffffff',
-        strokeOpacity: 0.7,
-        strokeWeight: 1,
+        ...strokeFor(map.getZoom() ?? 17, bucket),
       });
     });
-    return () => polygons.forEach((p) => p.setMap(null));
+    let wide = (map.getZoom() ?? 17) < WIDEN_BELOW_ZOOM;
+    const listener = map.addListener('zoom_changed', () => {
+      const zoom = map.getZoom() ?? 17;
+      if (wide === zoom < WIDEN_BELOW_ZOOM) return;
+      wide = !wide;
+      polygons.forEach((p, i) => p.setOptions(strokeFor(zoom, BUCKETS[bucketOf(ageOf(result.surfaces[i], today))])));
+    });
+    return () => {
+      google.maps.event.removeListener(listener);
+      polygons.forEach((p) => p.setMap(null));
+    };
   }, [map, result, today]);
 
   // 拡大したときの「12日前」などの文字。画面に入っている分だけ作る
@@ -115,14 +125,8 @@ export function AreaColorLayer({ properties }: { properties: Property[] }) {
   }, [map, result]);
 
   const toggle = () => {
-    const next = !on;
-    setOn(next);
     setPicked(null);
-    try {
-      localStorage.setItem(STORAGE_KEY, next ? '1' : '0');
-    } catch {
-      // 保存できない端末では、開いている間だけ覚える
-    }
+    onToggle();
   };
 
   // 面を作り直したら、前の説明は出さない
