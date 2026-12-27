@@ -11,8 +11,15 @@ const write = (key: string, value: unknown) => { try { localStorage.setItem(key,
 
 export const cachedBlocked = () => read<BlockedRoad[]>(KEY, []);
 
+// 送る処理は1本だけ走らせる（同時に走ると、付けた直後の取り消しが送られずに消える）
+let sending: Promise<boolean> | null = null;
+function send(): Promise<boolean> {
+  sending ??= drain().finally(() => { sending = null; });
+  return sending;
+}
+
 /** 送っていない追加・取り消しを順に送る。送れなければ残す */
-async function send(): Promise<boolean> {
+async function drain(): Promise<boolean> {
   for (let queue = read<Change[]>(PENDING, []); queue.length; queue = read<Change[]>(PENDING, [])) {
     try {
       const res = await gasPost({ ...queue[0] });
