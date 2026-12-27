@@ -8,9 +8,11 @@ import { metersBetween, type LatLng } from '../lib/route/graph';
 import { walkGroups, centerOf, driveOrder } from '../lib/route/groups';
 import { requestRoute, requestLengths } from '../lib/route/client';
 import {
-  fetchPlan, cachedPlan, loadState, saveState, estimate, formatMinutes, formatMeters,
+  fetchPlan, cachedPlan, choosePlan, loadState, saveState, estimate, formatMinutes, formatMeters,
   type FlyerPlan, type Saved,
 } from '../lib/route/state';
+import { todayText, type PreparedCandidate } from '../lib/route/candidates';
+import { CandidateView } from './CandidateView';
 
 const API_KEY = import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string;
 const MAP_ID = import.meta.env.VITE_GOOGLE_MAPS_MAP_ID as string;
@@ -27,6 +29,7 @@ interface RouteViewProps {
   properties: Property[];
   ownProperties: Property[]; // ふだんの地図で見えるピン（担当者ごとの決まりのまま）
   userPosition: LatLng | null;
+  userName: string;
   onUpdate: (id: string, changes: Partial<Property>) => void;
   onClose: () => void;
 }
@@ -126,12 +129,14 @@ function HereButton({ position }: { position: LatLng | null }) {
   );
 }
 
-function RouteScreen({ properties, ownProperties, userPosition, onUpdate, onClose }: RouteViewProps) {
+function RouteScreen({ properties, ownProperties, userPosition, userName, onUpdate, onClose }: RouteViewProps) {
   useWakeLock();
-  const [plan, setPlan] = useState<FlyerPlan | null>(cachedPlan);
+  const [plan, setPlan] = useState<FlyerPlan | null>(() => cachedPlan(userName));
+  // true=候補を見る / false=道順。null の間は、今日のリストがあるかで決める
+  const [choosing, setChoosing] = useState<boolean | null>(null);
   const [loading, setLoading] = useState(true);
   const [offline, setOffline] = useState(false);
-  const [saved, setSaved] = useState<Saved>(() => loadState(cachedPlan()?.id ?? ''));
+  const [saved, setSaved] = useState<Saved>(() => loadState(cachedPlan(userName)?.id ?? ''));
   const [lengths, setLengths] = useState<{ shape: string; byKey: Record<string, number> }>({ shape: '', byKey: {} });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -149,8 +154,8 @@ function RouteScreen({ properties, ownProperties, userPosition, onUpdate, onClos
     setSaved((s) => (s.planId === (r.plan?.id ?? '') ? s : loadState(r.plan?.id ?? '')));
     setLoading(false);
   }, []);
-  const reload = () => { setLoading(true); fetchPlan().then(apply); };
-  useEffect(() => { fetchPlan().then(apply); }, [apply]);
+  const reload = () => { setLoading(true); fetchPlan(userName).then(apply); };
+  useEffect(() => { fetchPlan(userName).then(apply); }, [apply, userName]);
   useEffect(() => { if (saved.planId) saveState(saved); }, [saved]);
 
   // 配布リストにあるピン。塗装済み・絶対無理になった家は出さない
@@ -348,6 +353,34 @@ function RouteScreen({ properties, ownProperties, userPosition, onUpdate, onClos
   const big = 'min-h-14 rounded-xl font-bold text-base active:scale-95 disabled:opacity-40';
   const small = 'min-h-12 rounded-xl font-bold text-sm bg-gray-100 text-gray-700 active:bg-gray-200 disabled:opacity-40';
 
+  if (choosing ?? (!plan || plan.date !== todayText())) {
+    const choose = (c: PreparedCandidate) => {
+      // 今のリストと同じ所なら、車の位置や道順を残して続きにする
+      const now = new Set(plan?.date === todayText() ? plan.ids : []);
+      const same = now.size > 0 && c.pickIds.every((id) => now.has(id)) && now.size <= c.pickIds.length * 1.1;
+      if (!same) {
+        const { plan: chosen, sent } = choosePlan(userName, c.title, c.pickIds);
+        setPlan(chosen);
+        setSaved(loadState(chosen.id));
+        setShowList(false); setGoingBack(null); setTapped(null); setUndo(null); setError('');
+        sent.then((ok) => setOffline(!ok));
+      }
+      setChoosing(false);
+    };
+    return (
+      <CandidateView
+        properties={properties}
+        userName={userName}
+        userPosition={userPosition}
+        current={plan}
+        onChoose={choose}
+        onContinue={() => setChoosing(false)}
+        onBack={plan?.date === todayText() && choosing ? () => setChoosing(false) : onClose}
+        onInteract={() => setChoosing(true)}
+      />
+    );
+  }
+
   if (!group) {
     const left = pins.filter((p) => !p.done).length;
     const walk = groups.filter((g) => !g.far);
@@ -358,12 +391,7 @@ function RouteScreen({ properties, ownProperties, userPosition, onUpdate, onClos
       <div className="absolute inset-0 flex flex-col bg-gray-50">
         {header('今日の配布', plan ? `${plan.date} ${plan.title}` : '', onClose)}
         <div className="flex-1 overflow-y-auto p-3 space-y-2 safe-bottom">
-          {offline && <p className="text-xs text-orange-600 font-bold">電波が無いため、前に読んだリストを表示しています</p>}
-          {!plan && (
-            <p className="bg-white rounded-xl shadow-sm p-6 text-center text-sm text-gray-500">
-              {loading ? '読み込み中…' : '今日の配布リストがありません。エリアを決めて保存すると、ここに出ます。'}
-            </p>
-          )}
+          {offline && <p className="text-xs text-orange-600 font-bold">電波が無いため、端末に控えたリストを表示しています（つながると送ります）</p>}
           {plan && (
             <div className="bg-white rounded-xl shadow-sm p-4">
               <p className="text-2xl font-bold">残り {left}<span className="text-sm text-gray-500">／{pins.length}件</span></p>
@@ -371,6 +399,7 @@ function RouteScreen({ properties, ownProperties, userPosition, onUpdate, onClos
               {missing > 0 && <p className="text-xs text-orange-600 mt-1">この端末にまだ無いピン {missing}件（同期を待って「更新」）</p>}
             </div>
           )}
+          <button onClick={() => setChoosing(true)} className="w-full min-h-12 rounded-xl font-bold text-sm bg-white text-blue-600 shadow-sm active:bg-gray-100">別の候補を見る</button>
           {groups.map((g, i) => {
             const rest = g.pins.filter((p) => !p.done).length;
             const len = lengthOf(g.key);
