@@ -14,6 +14,7 @@ const LAYER_STYLES = {
 } as const;
 import { SearchBar } from './SearchBar';
 import { SyncIndicator } from './SyncIndicator';
+import { AreaColorLayer } from './AreaColorLayer';
 import { useGeolocation } from '../hooks/useGeolocation';
 import { useDeviceHeading } from '../hooks/useDeviceHeading';
 
@@ -478,6 +479,9 @@ function MapContent({
           </AdvancedMarker>
         )}
       </Map>
+
+      {/* 配ってからの日数でエリアを色分け */}
+      <AreaColorLayer properties={properties} />
 
       {/* Layer toggle button */}
       <button
