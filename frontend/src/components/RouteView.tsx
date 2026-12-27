@@ -17,7 +17,8 @@ import { nameGroups, NO_TOWN } from '../lib/route/townNames';
 import { TOWN_CREDIT } from '../lib/route/towns';
 import { ROADS_VERSION } from '../lib/route/tiles';
 import { useTowns } from '../lib/route/useTowns';
-import { requestRoute, requestSummary, requestMeasure } from '../lib/route/client';
+import { requestRoute, requestSummary, requestMeasure, requestSection, setBlockedLines } from '../lib/route/client';
+import { addBlocked, removeBlocked, fetchBlocked, cachedBlocked, type BlockedRoad } from '../lib/route/blocked';
 import {
   fetchPlan, cachedPlan, choosePlan, loadState, saveState, estimate, formatMinutes, formatMeters,
   type FlyerPlan, type Saved,
@@ -35,6 +36,7 @@ interface GroupView { key: string; far: boolean; small: boolean; pins: Pin[]; ce
 
 // 寄り道用: 今いる場所のこの範囲にある、リスト（今いる停める所）以外のピンも押せるようにする
 const NEARBY_M = 150;
+const LINE_TAP_PX = 18;                   // 道順の線からこれ以内を押したら、その道を選ぶ
 const MENU_KEY = 'paint-map-route-menu'; // 下のメニューの開け閉めを覚える
 const UNDO_MS = 6000;                     // 押した直後に「取り消す」を出しておく時間
 const SUGGEST_M = 100;           // 組み直すとこれ以上短くなるときだけ提案する
@@ -174,6 +176,12 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
   const [openSmall, setOpenSmall] = useState(false);
   const [flyers, setFlyers] = useState(getActiveFlyers);
   const tapLock = useRef(0);
+  const [roadTap, setRoadTap] = useState<number[] | null>(null); // 押した道の区間
+  useEffect(() => {
+    const use = (list: BlockedRoad[]) => setBlockedLines(list.map((r) => r.line));
+    use(cachedBlocked());
+    fetchBlocked().then(use);
+  }, []);
   const [menuOpen, setMenuOpen] = useState(() => { try { return localStorage.getItem(MENU_KEY) === 'open'; } catch { return false; } });
   const [oldUndo, setOldUndo] = useState<object | null>(null); // 時間がたった「取り消す」。メニューの中だけに残す
   const [suggestion, setSuggestion] = useState<{ sig: string; meters: number } | null>(null);
@@ -447,6 +455,30 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
     setDetailId(null); setTapped(null); setUndo(null);
   };
 
+  /** 道順の線を押したら、その区間を選ぶ */
+  const tapLine = async (at: LatLng, lines: LatLng[]) => {
+    if (!route || draft || moving || tapped) return;
+    const reach = (156543 * Math.cos((at.lat * Math.PI) / 180) / 2 ** zoom.current) * LINE_TAP_PX;
+    const kx = Math.cos((at.lat * Math.PI) / 180) * 111_000, ky = 111_000;
+    const near = lines.some((b, i) => {
+      if (!i) return false;
+      const a = lines[i - 1], vx = (b.lng - a.lng) * kx, vy = (b.lat - a.lat) * ky;
+      const t = Math.max(0, Math.min(1, ((at.lng - a.lng) * kx * vx + (at.lat - a.lat) * ky * vy) / (vx * vx + vy * vy || 1)));
+      return Math.hypot((at.lng - a.lng) * kx - t * vx, (at.lat - a.lat) * ky - t * vy) <= reach;
+    });
+    setRoadTap(near ? await requestSection(at).catch(() => null) : null);
+  };
+  const block = async () => {
+    if (!roadTap || !from || !saved.car) return;
+    const list = addBlocked(roadTap, userName);
+    const id = list[list.length - 1].id;
+    setBlockedLines(list.map((r) => r.line));
+    setRoadTap(null);
+    const redo = () => replan(from, saved.car!, todo);
+    await redo();
+    setUndo({ label: '通れない道 を取り消す', run: () => { setBlockedLines(removeBlocked(id, userName).map((r) => r.line)); redo(); } });
+  };
+
   const addHouse = async (kind: 'distributed' | 'only' | 'completed') => {
     if (!draft || adding) return;
     setAdding(true);
@@ -546,6 +578,7 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
   // 線は道順か次の家が変わったときだけ引き直す（現在地が動くたびには引き直さない）
   const restLine = useMemo(() => (route && nextIndex >= 0 ? route.legs.slice(nextIndex + 1).flatMap((l) => l.line) : []), [route, nextIndex]);
   const nextLine = useMemo(() => (route && nextIndex >= 0 ? route.legs[nextIndex].line : []), [route, nextIndex]);
+  const roadLine = useMemo(() => (roadTap ? roadTap.flatMap((v, i) => (i % 2 ? [] : [{ lat: v / 1e5, lng: roadTap[i + 1] / 1e5 }])) : []), [roadTap]);
   const finished = route !== null && nextIndex < 0 && !unplanned;
   const homeLine = useMemo(
     () => goingBack?.lines ?? (finished ? route.legs[route.legs.length - 1]?.line ?? [] : []),
@@ -690,6 +723,7 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
           disableDefaultUI={true}
           clickableIcons={false}
           onCameraChanged={(e) => { zoom.current = e.detail.zoom; }}
+          onClick={(e) => { if (e.detail.latLng) tapLine(e.detail.latLng, goingBack ? goingBack.lines : [...nextLine, ...restLine, ...homeLine]); }}
           style={{ width: '100%', height: '100%' }}
         >
           <Markers pins={group.pins.filter((p) => p.id !== moving?.id)} extras={extras.filter((p) => p.id !== moving?.id)} picked={tappedPin?.id} soon={soon} skipped={skipped} excluded={excluded} nextId={next?.id} numberOf={numberOf} onTap={onTapPin} car={peeked ? null : saved.car} user={userPosition} />
@@ -710,6 +744,7 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
         {!goingBack && <Follow target={next} />}
         {!goingBack && <Line path={restLine} color="#2196F3" weight={4} opacity={0.75} z={1} />}
         {!goingBack && <Line path={nextLine} color="#FF9800" weight={7} opacity={1} z={3} />}
+        {roadLine.length > 0 && <Line path={roadLine} color="#dc2626" weight={10} opacity={0.9} z={4} />}
         <Line path={homeLine} color="#4CAF50" weight={6} opacity={1} z={2} />
         <p className="absolute left-1 top-1 text-[9px] text-white/90 bg-black/40 rounded px-1 pointer-events-none">{ROAD_CREDIT}</p>
         <div className="absolute right-3 bottom-6 flex flex-col gap-2">
@@ -720,7 +755,15 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
 
       <div className="bg-white border-t border-gray-200 p-3 space-y-2 safe-bottom">
         {error && <p className="text-xs text-red-600 font-bold">{error}</p>}
-        {moving ? (
+        {roadTap ? (
+          <div className="space-y-2">
+            <p className="text-sm font-bold">赤い線の道を「通れない道」にして、並べ直しますか？（全員の道順から外れます）</p>
+            <div className="grid grid-cols-[1fr_2fr] gap-2">
+              <button onClick={() => setRoadTap(null)} className={`${big} bg-gray-100 text-gray-600`}>やめる</button>
+              <button onClick={block} disabled={busy || !from} className={`${big} bg-red-600 text-white`}>この道は通れない</button>
+            </div>
+          </div>
+        ) : moving ? (
           <div className="space-y-2">
             <p className="text-xs text-gray-500">ピンを指で動かして、正しい家の上に合わせてください（地図の長押しでも移せます）。</p>
             <div className="grid grid-cols-[1fr_2fr] gap-2">

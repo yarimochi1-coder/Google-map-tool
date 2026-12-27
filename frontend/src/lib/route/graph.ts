@@ -74,7 +74,11 @@ export class RoadGraph {
   private heap = new Heap();
 
   /** tiles: 1本の道 = [緯度, 経度, 差分, 差分, ...] の配列 */
-  constructor(tiles: number[][][], info: (RoadInfo | undefined)[] = []) {
+  private blocked: number[][] = []; // 通れない区間（[x, y, x, y, ...]、m）
+
+  /** blocked = 現場で通れないと付けた区間（[緯度, 経度, ...] を SCALE 倍した整数） */
+  constructor(tiles: number[][][], info: (RoadInfo | undefined)[] = [], blocked: number[][] = []) {
+    this.blocked = blocked.map((l) => l.flatMap((_, i) => (i % 2 ? [] : [(l[i + 1] / SCALE) * M_LNG, (l[i] / SCALE) * M_LAT])));
     const ids = new Map<string, number>();
     const node = (la: number, ln: number) => {
       const key = `${la},${ln}`;
@@ -149,6 +153,7 @@ export class RoadGraph {
   }
 
   private addSeg(a: number, b: number, kind: number) {
+    if (this.blocked.length && this.isBlocked(a, b)) return;
     const e = this.segA.length;
     this.kind.push(kind);
     this.segA.push(a); this.segB.push(b);
@@ -160,6 +165,48 @@ export class RoadGraph {
       const key = gx * 1e6 + gy, l = this.grid.get(key);
       if (l) l.push(e); else this.grid.set(key, [e]);
     }
+  }
+
+  private isBlocked(a: number, b: number) {
+    const on = (x: number, y: number, l: number[]) => {
+      for (let i = 2; i < l.length; i += 2) {
+        const vx = l[i] - l[i - 2], vy = l[i + 1] - l[i - 1];
+        const t = Math.max(0, Math.min(1, ((x - l[i - 2]) * vx + (y - l[i - 1]) * vy) / (vx * vx + vy * vy || 1)));
+        if (Math.hypot(x - l[i - 2] - t * vx, y - l[i - 1] - t * vy) < 0.8) return true; // 同じ道の点だけ（交差する道の隣の点は外さない）
+      }
+      return false;
+    };
+    return this.blocked.some((l) => on(this.x[a], this.y[a], l) && on(this.x[b], this.y[b], l)
+      && on((this.x[a] + this.x[b]) / 2, (this.y[a] + this.y[b]) / 2, l));
+  }
+
+  /** p のいちばん近くの道の、交差点から交差点まで（[緯度, 経度, ...] を SCALE 倍した整数）。道が遠ければ null */
+  section(p: LatLng, reach = 25): number[] | null {
+    const px = p.lng * M_LNG, py = p.lat * M_LAT;
+    const cx = Math.floor(px / CELL), cy = Math.floor(py / CELL);
+    let best = -1, bd = reach;
+    for (let gx = cx - 1; gx <= cx + 1; gx++) for (let gy = cy - 1; gy <= cy + 1; gy++) for (const e of this.grid.get(gx * 1e6 + gy) ?? []) {
+      const a = this.segA[e], b = this.segB[e];
+      const vx = this.x[b] - this.x[a], vy = this.y[b] - this.y[a];
+      const t = Math.max(0, Math.min(1, ((px - this.x[a]) * vx + (py - this.y[a]) * vy) / (vx * vx + vy * vy || 1)));
+      const d = Math.hypot(px - this.x[a] - t * vx, py - this.y[a] - t * vy);
+      if (d < bd) { bd = d; best = e; }
+    }
+    if (best < 0) return null;
+    const seen = new Set([best]);
+    const walkFrom = (node: number, prev: number) => {
+      const out = [node];
+      for (let u = node, e = prev; this.adj[u].length === 2;) {
+        e = this.adj[u][0] === e ? this.adj[u][1] : this.adj[u][0];
+        if (seen.has(e)) break;
+        seen.add(e);
+        u = this.segA[e] === u ? this.segB[e] : this.segA[e];
+        out.push(u);
+      }
+      return out;
+    };
+    const nodes = [...walkFrom(this.segA[best], best).reverse(), ...walkFrom(this.segB[best], best)];
+    return nodes.flatMap((u) => [Math.round((this.y[u] / M_LAT) * SCALE), Math.round((this.x[u] / M_LNG) * SCALE)]);
   }
 
   snap(p: LatLng): Snap {

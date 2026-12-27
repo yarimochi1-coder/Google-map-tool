@@ -40,34 +40,38 @@ async function loadTile(key: string): Promise<boolean> {
   return true;
 }
 
-async function graphFor(points: LatLng[]) {
+async function graphFor(points: LatLng[], blocked: number[][] = []) {
   const keys = tileKeysFor(points).sort();
   const ok = (await Promise.all(keys.map(loadTile))).every(Boolean);
-  const id = keys.filter((k) => tiles.has(k)).join(',');
-  if (graph?.keys !== id) graph = { keys: id, g: new RoadGraph(keys.map((k) => tiles.get(k) ?? []), keys.map((k) => infos.get(k))) };
+  const id = keys.filter((k) => tiles.has(k)).join(',') + JSON.stringify(blocked);
+  if (graph?.keys !== id) graph = { keys: id, g: new RoadGraph(keys.map((k) => tiles.get(k) ?? []), keys.map((k) => infos.get(k)), blocked) };
   return { g: graph.g, ok };
 }
 
 export type Request =
   | { type: 'plan'; start: LatLng; stops: Stop[]; end: LatLng }
   | { type: 'summary'; points: Stop[] }
-  | { type: 'measure'; points: LatLng[] }; // この順に歩いたときの道のり
+  | { type: 'measure'; points: LatLng[] } // この順に歩いたときの道のり
+  | { type: 'section'; points: LatLng[] }; // points[0] の近くの道の1区間
 
 /** まとまり分けと、まとまりごとの歩く距離（配り漏れは 0） */
 export interface Summary { groups: Group[]; meters: number[] }
 
-self.onmessage = async (e: MessageEvent<Request & { seq: number }>) => {
+self.onmessage = async (e: MessageEvent<Request & { seq: number; blocked?: number[][] }>) => {
   const m = e.data;
   try {
     if (m.type === 'plan') {
-      const { g, ok } = await graphFor([m.start, m.end, ...m.stops]);
+      const { g, ok } = await graphFor([m.start, m.end, ...m.stops], m.blocked);
       self.postMessage({ seq: m.seq, result: { ...planRoute(g, m.start, m.stops, m.end), roadsOk: ok } });
+    } else if (m.type === 'section') {
+      const { g } = await graphFor(m.points, m.blocked);
+      self.postMessage({ seq: m.seq, result: g.section(m.points[0]) });
     } else if (m.type === 'measure') {
-      const { g } = await graphFor(m.points);
+      const { g } = await graphFor(m.points, m.blocked);
       const snaps = m.points.map((p) => g.snap(p));
       self.postMessage({ seq: m.seq, result: snaps.slice(1).reduce((s, b, i) => s + g.path(snaps[i], b).meters, 0) });
     } else {
-      const { g } = await graphFor(m.points);
+      const { g } = await graphFor(m.points, m.blocked);
       const groups = walkGroups(g, m.points);
       const meters = groups.map((group) => {
         if (group.small) return 0;

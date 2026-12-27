@@ -28,6 +28,7 @@ function doGet(e) {
       case 'deleted_ids': return jsonResponse({ success: true, data: getDeletedIds() });
       case 'flyer_plan': return jsonResponse({ success: true, data: getPlanFor(e.parameter.user) });
       case 'flyer_candidates': return jsonResponse({ success: true, data: getFlyerCandidates() });
+      case 'blocked_roads': return jsonResponse({ success: true, data: getBlockedRoads() });
       default: return jsonResponse({ success: false, error: 'Unknown action: ' + action });
     }
   } catch (err) { return jsonResponse({ success: false, error: err.message }); }
@@ -62,6 +63,8 @@ function doPost(e) {
         case 'save_flyer_plan': return jsonResponse({ success: true, data: saveFlyerPlan(body.data) });
         case 'save_flyer_candidates': return jsonResponse({ success: true, data: saveFlyerCandidates(body.data) });
         case 'save_flyer_pick': return jsonResponse({ success: true, data: saveFlyerPick(body.data) });
+        case 'add_blocked_road': return jsonResponse({ success: true, data: addBlockedRoad(body.data) });
+        case 'remove_blocked_road': return jsonResponse({ success: true, data: removeBlockedRoad(body.data) });
         default: return jsonResponse({ success: false, error: 'Unknown action: ' + action });
       }
     } finally { lock.releaseLock(); }
@@ -752,4 +755,43 @@ function saveFlyerCandidates(data) {
 
 function jsonResponse(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+// ---- 現場で「通れない」と付けた道（全員で共有。消さずに removed_at を入れる） ----
+var BLOCKED_SHEET_NAME = 'blocked_roads';
+var BLOCKED_HEADERS = ['id', 'line', 'user', 'created_at', 'removed_by', 'removed_at'];
+
+function blockedRows() {
+  var sheet = planSheet(BLOCKED_SHEET_NAME, BLOCKED_HEADERS);
+  var n = sheet.getLastRow();
+  return { sheet: sheet, rows: n > 1 ? sheet.getRange(2, 1, n - 1, BLOCKED_HEADERS.length).getValues() : [] };
+}
+
+function getBlockedRoads() {
+  if (!SpreadsheetApp.getActiveSpreadsheet().getSheetByName(BLOCKED_SHEET_NAME)) return [];
+  return blockedRows().rows.filter(function(r) { return r[0] && !r[5]; }).map(function(r) {
+    return { id: String(r[0]), line: JSON.parse(r[1]), user: String(r[2]), at: isoText(r[3]) };
+  });
+}
+
+function addBlockedRoad(data) {
+  var id = String((data && data.id) || '').slice(0, 64);
+  var line = data && data.line;
+  if (!id || !Array.isArray(line) || line.length < 4 || line.length > 1000 || line.length % 2 || !line.every(function(v) { return typeof v === 'number' && isFinite(v); })) {
+    throw new Error('id and line are required');
+  }
+  var t = blockedRows();
+  if (!t.rows.some(function(r) { return String(r[0]) === id; })) {
+    t.sheet.appendRow([id, JSON.stringify(line), cellText(data.user), new Date().toISOString(), '', '']);
+  }
+  return { id: id };
+}
+
+function removeBlockedRoad(data) {
+  var t = blockedRows();
+  for (var i = 0; i < t.rows.length; i++) {
+    if (String(t.rows[i][0]) === String(data && data.id)) {
+      t.sheet.getRange(i + 2, 5, 1, 2).setValues([[cellText(data.user), new Date().toISOString()]]);
+    }
+  }
+  return { id: data && data.id };
 }
