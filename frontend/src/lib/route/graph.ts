@@ -9,16 +9,14 @@ const CELL = 100;    // 近くの道を探す升目(m)
 const MAX_SNAP = 150; // これより道から遠い点は、直線でつなぐ
 // ピンは建物の上にあるが、投函は道に面した郵便受け。道からピンまではこの距離までは歩かないとみなす
 const DOOR_M = 15;
-// 直線でこの距離以内の家どうしは、道を大回りせず路地・通路を抜けられるとみなす
-const SHORTCUT_M = 30;
-const SHORTCUT_DETOUR = 1.3;
+// 道の無い所の家どうしは直線でつなぎ、距離はこの倍とみなす
+const STRAIGHT_DETOUR = 1.3;
 
-/** 2軒の間の歩く距離（道をたどった長さ road から） */
-function walk(a: Snap, b: Snap, road: number) {
-  const d = road + Math.max(0, a.off - DOOR_M) + Math.max(0, b.off - DOOR_M);
-  const s = metersBetween(a.p, b.p);
-  return s <= SHORTCUT_M ? Math.min(d, s * SHORTCUT_DETOUR) : d;
-}
+/**
+ * 2軒の間の歩く距離（道をたどった長さ road から）。
+ * 通り抜けられると確かめられないので、近い家どうしでも直線の近道はしない
+ */
+const walk = (a: Snap, b: Snap, road: number) => road + Math.max(0, a.off - DOOR_M) + Math.max(0, b.off - DOOR_M);
 
 export const metersBetween = (a: LatLng, b: LatLng) =>
   Math.hypot((a.lat - b.lat) * M_LAT, (a.lng - b.lng) * M_LNG);
@@ -254,15 +252,15 @@ export class RoadGraph {
       l.sort((x, y) => x[1] - y[1] || x[0] - y[0]);
       for (let k = 1; k < l.length; k++) meet(l[0][0], l[k][0], l[0][1] + l[k][1]);
     }
-    // すぐ近くの家は、道が遠回りでも路地を抜けられるとみなす。道の無い所の家は直線でつなぐ
+    // 道の無い所の家は直線でつなぐ
     const order = points.map((_, i) => i).sort((a, b) => points[a].lat - points[b].lat);
-    const reach = Math.max(SHORTCUT_M, max / SHORTCUT_DETOUR) / M_LAT;
+    const reach = max / STRAIGHT_DETOUR / M_LAT;
     for (let x = 0; x < order.length; x++) for (let y = x + 1; y < order.length; y++) {
       const i = order[x], j = order[y];
       if (points[j].lat - points[i].lat > reach) break;
       const d = metersBetween(points[i], points[j]);
       const offRoad = snaps[i].seg < 0 || snaps[j].seg < 0;
-      if (d <= SHORTCUT_M || (offRoad && d * SHORTCUT_DETOUR <= max)) meet(i, j, d * SHORTCUT_DETOUR);
+      if (offRoad && d * STRAIGHT_DETOUR <= max) meet(i, j, d * STRAIGHT_DETOUR);
     }
     return out;
   }
@@ -288,9 +286,6 @@ export class RoadGraph {
       u = this.segA[e] === u ? this.segB[e] : this.segA[e];
     }
     mid.reverse();
-    const meters = walk(a, b, best);
-    // 路地を抜ける近道を使うときは、直接の線を引く
-    if (meters < best + Math.max(0, a.off - DOOR_M) + Math.max(0, b.off - DOOR_M)) return { meters, line: [a.p, b.p] };
-    return { meters, line: [a.p, at(a.x, a.y), ...mid, at(b.x, b.y), b.p] };
+    return { meters: walk(a, b, best), line: [a.p, at(a.x, a.y), ...mid, at(b.x, b.y), b.p] };
   }
 }
