@@ -4,7 +4,7 @@ import { orderStops } from './tour.ts';
 
 export interface Stop extends LatLng { id: string; red?: boolean } // red = 2か月以上空いた家
 export interface Leg { meters: number; line: LatLng[] }
-export interface Route { ids: string[]; legs: Leg[]; meters: number; roads?: number } // roads=道路データの版
+export interface Route { ids: string[]; legs: Leg[]; meters: number; roads?: number; google?: boolean } // google=線と距離が Google の徒歩ルート // roads=道路データの版
 
 const PART_WALK_M = 500; // 歩いてこの距離を超えて離れた固まりは、片側を回り終えてから移る
 const PART_MIN = 20;     // これより小さい固まりは、近い固まりと一緒に回る
