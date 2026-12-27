@@ -117,6 +117,7 @@ export default function App() {
         {view === 'map' ? (
           <MapView
             properties={visibleProperties}
+            allProperties={properties}
             layerPins={layerPins}
             isOnline={isOnline}
             isSyncing={isSyncing}
