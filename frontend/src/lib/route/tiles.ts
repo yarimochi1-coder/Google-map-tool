@@ -13,3 +13,9 @@ export function tileKeysFor(points: { lat: number; lng: number }[], margin = 0.0
   }
   return [...keys];
 }
+
+/** 道路データの版。作り直したら変える（端末の控えを取り直し、古い道順には並べ直しをすすめる） */
+export const ROADS_VERSION = 2;
+
+/** roads-info/ の中身。narrow は roads/ の何番目の道が細いか、inner は敷地の中の道 */
+export interface RoadInfo { narrow: number[]; inner: number[][] }

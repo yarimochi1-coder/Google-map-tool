@@ -1,5 +1,5 @@
 // 道路タイルから歩ける道のつながりを作り、道のりと道に沿った線を出す。外部のサービスは使わない。
-import { SCALE } from './tiles.ts';
+import { SCALE, type RoadInfo } from './tiles.ts';
 
 export interface LatLng { lat: number; lng: number }
 
@@ -7,6 +7,11 @@ const M_LAT = 110950;
 const M_LNG = 91600; // 大阪（北緯34.6度）あたりの経度1度の長さ
 const CELL = 100;    // 近くの道を探す升目(m)
 const MAX_SNAP = 150; // これより道から遠い点は、直線でつなぐ
+// 道の種類: 0=ふつうの道、1=細い道（3m未満）、2=敷地の中の道
+// 家へ寄る道を選ぶときは、下の分だけ遠いとみなす（ほかに無いときだけ使う）
+const SNAP_PENALTY = [0, 15, 30];
+// 道順を選ぶときは、長さをこの倍とみなす（同じくらいなら広い道を通る）
+const WEIGHT = [1, 1.3, 1.5];
 // ピンは建物の上にあるが、投函は道に面した郵便受け。道からピンまではこの距離までは歩かないとみなす
 const DOOR_M = 15;
 // 道の無い所の家どうしは直線でつなぎ、距離はこの倍とみなす
@@ -61,6 +66,7 @@ export class RoadGraph {
   private x: number[] = []; private y: number[] = [];
   private segA: number[] = []; private segB: number[] = []; private segLen: number[] = [];
   private adj: number[][] = [];   // 節点ごとの区間番号
+  private kind: number[] = [];    // 区間ごとの道の種類
   private grid = new Map<number, number[]>();
   private comp!: Int32Array;      // つながりの番号
   private compSize: number[] = [];
@@ -68,7 +74,7 @@ export class RoadGraph {
   private heap = new Heap();
 
   /** tiles: 1本の道 = [緯度, 経度, 差分, 差分, ...] の配列 */
-  constructor(tiles: number[][][]) {
+  constructor(tiles: number[][][], info: (RoadInfo | undefined)[] = []) {
     const ids = new Map<string, number>();
     const node = (la: number, ln: number) => {
       const key = `${la},${ln}`;
@@ -79,15 +85,22 @@ export class RoadGraph {
       }
       return i;
     };
-    for (const tile of tiles) for (const line of tile) {
+    const pieces = (line: number[], add: (a: number, b: number) => void) => {
       let la = line[0], ln = line[1], prev = node(la, ln);
       for (let i = 2; i < line.length; i += 2) {
         la += line[i]; ln += line[i + 1];
         const cur = node(la, ln);
-        if (cur !== prev) this.addSeg(prev, cur);
+        if (cur !== prev) add(prev, cur);
         prev = cur;
       }
-    }
+    };
+    tiles.forEach((tile, t) => {
+      const narrow = new Set(info[t]?.narrow ?? []);
+      tile.forEach((line, i) => pieces(line, (a, b) => this.addSeg(a, b, narrow.has(i) ? 1 : 0)));
+    });
+    const inner: [number, number][] = [];
+    for (const extra of info) for (const line of extra?.inner ?? []) pieces(line, (a, b) => inner.push([a, b]));
+    this.addDeadEnds(inner);
     const n = this.x.length;
     this.dist = new Float64Array(n); this.prevSeg = new Int32Array(n); this.mark = new Int32Array(n);
     this.comp = new Int32Array(n).fill(-1);
@@ -108,8 +121,36 @@ export class RoadGraph {
 
   get segments() { return this.segA.length; }
 
-  private addSeg(a: number, b: number) {
+  /**
+   * 敷地の中の道は、ふつうの道からの行き止まりとしてだけ足す（反対側へ通り抜けない）。
+   * ふつうの道からの最短の枝に入らない区間は、先の端を切り離してつなぐ
+   */
+  private addDeadEnds(inner: [number, number][]) {
+    const around = new Map<number, number[]>();
+    inner.forEach(([a, b], k) => { for (const u of [a, b]) { const l = around.get(u); if (l) l.push(k); else around.set(u, [k]); } });
+    const far = new Map<number, number>(), via = new Map<number, number>(), heap = new Heap();
+    for (const u of around.keys()) if (this.adj[u].length) { far.set(u, 0); heap.push(0, u); }
+    while (heap.size) {
+      const [d, u] = heap.pop();
+      if (d > far.get(u)!) continue;
+      for (const k of around.get(u)!) {
+        const v = inner[k][0] === u ? inner[k][1] : inner[k][0];
+        const next = d + Math.hypot(this.x[u] - this.x[v], this.y[u] - this.y[v]);
+        if (next < (far.get(v) ?? Infinity)) { far.set(v, next); via.set(v, k); heap.push(next, v); }
+      }
+    }
+    inner.forEach(([a, b], k) => {
+      if (via.get(a) === k || via.get(b) === k) { this.addSeg(a, b, 2); return; }
+      const [near, end] = (far.get(a) ?? Infinity) <= (far.get(b) ?? Infinity) ? [a, b] : [b, a];
+      const copy = this.x.length;
+      this.x.push(this.x[end]); this.y.push(this.y[end]); this.adj.push([]);
+      this.addSeg(near, copy, 2);
+    });
+  }
+
+  private addSeg(a: number, b: number, kind: number) {
     const e = this.segA.length;
+    this.kind.push(kind);
     this.segA.push(a); this.segB.push(b);
     this.segLen.push(Math.hypot(this.x[a] - this.x[b], this.y[a] - this.y[b]));
     this.adj[a].push(e); this.adj[b].push(e);
@@ -125,6 +166,7 @@ export class RoadGraph {
     const px = p.lng * M_LNG, py = p.lat * M_LAT;
     const cx = Math.floor(px / CELL), cy = Math.floor(py / CELL);
     let best: Snap = { p, seg: -1, t: 0, x: px, y: py, off: MAX_SNAP };
+    let score = Infinity;
     for (let r = 0; r <= 2; r++) {
       for (let gx = cx - r; gx <= cx + r; gx++) for (let gy = cy - r; gy <= cy + r; gy++) {
         if (Math.max(Math.abs(gx - cx), Math.abs(gy - cy)) !== r) continue;
@@ -135,23 +177,27 @@ export class RoadGraph {
           const vx = this.x[b] - this.x[a], vy = this.y[b] - this.y[a], L = vx * vx + vy * vy;
           const t = L ? Math.max(0, Math.min(1, ((px - this.x[a]) * vx + (py - this.y[a]) * vy) / L)) : 0;
           const qx = this.x[a] + t * vx, qy = this.y[a] + t * vy, off = Math.hypot(px - qx, py - qy);
-          if (off < best.off) best = { p, seg: e, t, x: qx, y: qy, off };
+          if (off < MAX_SNAP && off + SNAP_PENALTY[this.kind[e]] < score) {
+            score = off + SNAP_PENALTY[this.kind[e]];
+            best = { p, seg: e, t, x: qx, y: qy, off };
+          }
         }
       }
-      if (best.seg >= 0 && best.off <= r * CELL) break;
+      if (best.seg >= 0 && score <= r * CELL) break;
     }
     return best;
   }
 
   /** 出発点から道をたどって広げる。done が true を返したら止める */
-  private search(s: Snap, limit: number, done: (node: number, d: number) => boolean, goal?: Snap) {
+  private search(s: Snap, limit: number, done: (node: number, d: number) => boolean, goal?: Snap, weighted = false) {
     const gen = ++this.gen, { dist, mark, prevSeg, heap } = this;
     heap.clear();
     const h = goal ? (u: number) => Math.hypot(this.x[u] - goal.x, this.y[u] - goal.y) : () => 0;
     const relax = (u: number, d: number, e: number) => {
       if (mark[u] !== gen || d < dist[u]) { mark[u] = gen; dist[u] = d; prevSeg[u] = e; heap.push(d + h(u), u); }
     };
-    const L = this.segLen[s.seg];
+    const cost = (e: number) => (weighted ? this.segLen[e] * WEIGHT[this.kind[e]] : this.segLen[e]);
+    const L = cost(s.seg);
     relax(this.segA[s.seg], s.t * L, -1);
     relax(this.segB[s.seg], (1 - s.t) * L, -1);
     while (heap.size) {
@@ -159,7 +205,7 @@ export class RoadGraph {
       const d = dist[u];
       if (key > d + h(u) + 1e-9) continue;
       if (key > limit || done(u, d)) return;
-      for (const e of this.adj[u]) relax(this.segA[e] === u ? this.segB[e] : this.segA[e], d + this.segLen[e], e);
+      for (const e of this.adj[u]) relax(this.segA[e] === u ? this.segB[e] : this.segA[e], d + cost(e), e);
     }
   }
 
@@ -270,13 +316,13 @@ export class RoadGraph {
     const straight = () => ({ meters: metersBetween(a.p, b.p), line: [a.p, b.p] });
     if (a.seg < 0 || b.seg < 0) return straight();
     const at = (x: number, y: number) => ({ lat: y / M_LAT, lng: x / M_LNG });
-    const ba = this.segA[b.seg], bb = this.segB[b.seg], L = this.segLen[b.seg];
-    let best = this.direct(a, b), end = -1;
+    const ba = this.segA[b.seg], bb = this.segB[b.seg], L = this.segLen[b.seg] * WEIGHT[this.kind[b.seg]];
+    let best = this.direct(a, b) * WEIGHT[this.kind[a.seg]], end = -1;
     this.search(a, Infinity, (u, d) => {
       if (u === ba && d + b.t * L < best) { best = d + b.t * L; end = u; }
       if (u === bb && d + (1 - b.t) * L < best) { best = d + (1 - b.t) * L; end = u; }
       return d + Math.hypot(this.x[u] - b.x, this.y[u] - b.y) >= best;
-    }, b);
+    }, b, true);
     if (best === Infinity) return straight();
     const mid: LatLng[] = [];
     for (let u = end; u >= 0; ) {
@@ -286,6 +332,9 @@ export class RoadGraph {
       u = this.segA[e] === u ? this.segB[e] : this.segA[e];
     }
     mid.reverse();
-    return { meters: walk(a, b, best), line: [a.p, at(a.x, a.y), ...mid, at(b.x, b.y), b.p] };
+    const line = [at(a.x, a.y), ...mid, at(b.x, b.y)];
+    // 距離は重みを付けない実際の長さ
+    const road = line.slice(1).reduce((sum, p, i) => sum + metersBetween(line[i], p), 0);
+    return { meters: walk(a, b, road), line: [a.p, ...line, b.p] };
   }
 }
