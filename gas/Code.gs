@@ -26,7 +26,8 @@ function doGet(e) {
       case 'layer_pins': return jsonResponse({ success: true, data: getLayerPins() });
       case 'inquiries': return jsonResponse({ success: true, data: getInquiries() });
       case 'deleted_ids': return jsonResponse({ success: true, data: getDeletedIds() });
-      case 'flyer_plan': return jsonResponse({ success: true, data: getFlyerPlan() });
+      case 'flyer_plan': return jsonResponse({ success: true, data: getPlanFor(e.parameter.user) });
+      case 'flyer_candidates': return jsonResponse({ success: true, data: getFlyerCandidates() });
       default: return jsonResponse({ success: false, error: 'Unknown action: ' + action });
     }
   } catch (err) { return jsonResponse({ success: false, error: err.message }); }
@@ -59,6 +60,8 @@ function doPost(e) {
         case 'add_inquiry': return jsonResponse({ success: true, data: addInquiry(body.data) });
         case 'delete_inquiry': deleteInquiry(body.data.id || body.id); return jsonResponse({ success: true });
         case 'save_flyer_plan': return jsonResponse({ success: true, data: saveFlyerPlan(body.data) });
+        case 'save_flyer_candidates': return jsonResponse({ success: true, data: saveFlyerCandidates(body.data) });
+        case 'save_flyer_pick': return jsonResponse({ success: true, data: saveFlyerPick(body.data) });
         default: return jsonResponse({ success: false, error: 'Unknown action: ' + action });
       }
     } finally { lock.releaseLock(); }
@@ -652,6 +655,99 @@ function saveFlyerPlan(data) {
   var id = Utilities.getUuid();
   sheet.appendRow([id, data.date, String(data.title || '').slice(0, 100), ids.join(','), new Date().toISOString()]);
   return { id: id, count: ids.length };
+}
+
+// 朝に計算した配布エリアの候補（flyer_candidates）と、人ごとに選んだ今日のリスト（flyer_picks）。
+// どちらも持つのはピンのIDと件数・町名などのまとめだけ。候補は毎回上書き、選んだリストは1人1行
+var CAND_SHEET_NAME = 'flyer_candidates';
+var CAND_HEADERS = ['computed_at','json'];
+var CAND_MAX = 10;
+var PICK_SHEET_NAME = 'flyer_picks';
+var PICK_HEADERS = ['user','id','date','title','pin_ids','created_at'];
+
+function planSheet(name, headers) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName(name);
+  if (!sheet) { sheet = ss.insertSheet(name); sheet.getRange(1, 1, 1, headers.length).setValues([headers]); }
+  return sheet;
+}
+
+// 名前や町名が = などで始まると数式になるので、先頭の記号を取る
+function cellText(v) { return String(v || '').replace(/^[=+\-@\s]+/, '').slice(0, 100); }
+
+function ymd(v) { return v instanceof Date ? Utilities.formatDate(v, Session.getScriptTimeZone(), 'yyyy-MM-dd') : String(v); }
+function isoText(v) { return v instanceof Date ? v.toISOString() : String(v); }
+
+function getPicks() {
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(PICK_SHEET_NAME);
+  if (!sheet || sheet.getLastRow() <= 1) return [];
+  return sheet.getRange(2, 1, sheet.getLastRow() - 1, PICK_HEADERS.length).getValues().map(function(r) {
+    return { user: String(r[0]), id: String(r[1]), date: ymd(r[2]), title: String(r[3]), ids: String(r[4]).split(',').filter(String), created_at: isoText(r[5]) };
+  });
+}
+
+// その人の今日のリスト。本人が選んだものと、全員向け（flyer_area.py --save）の新しいほう
+function getPlanFor(user) {
+  var shared = getFlyerPlan();
+  if (!user) return shared;
+  var mine = getPicks().filter(function(p) { return p.user === cellText(user); })[0];
+  if (!mine) return shared;
+  if (shared) {
+    var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(PLAN_SHEET_NAME);
+    if (isoText(sheet.getRange(sheet.getLastRow(), 5, 1, 1).getValues()[0][0]) > mine.created_at) return shared;
+  }
+  return { id: mine.id, date: mine.date, title: mine.title, ids: mine.ids };
+}
+
+function saveFlyerPick(data) {
+  var user = cellText(data && data.user);
+  var ids = (data && data.ids) || [];
+  if (!user) throw new Error('user is required');
+  if (!ids.length || ids.length > PLAN_MAX_PINS) throw new Error('ids must be 1-' + PLAN_MAX_PINS);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(data.date))) throw new Error('date must be yyyy-MM-dd');
+  var sheet = planSheet(PICK_SHEET_NAME, PICK_HEADERS);
+  var row = 0;
+  for (var i = 2; i <= sheet.getLastRow(); i++) {
+    if (String(sheet.getRange(i, 1, 1, 1).getValues()[0][0]) === user) { row = i; break; }
+  }
+  // 電波が悪くて同じ選択が2回届いても、同じ番号のままにする
+  var id = String(data.id || '').slice(0, 64) || Utilities.getUuid();
+  var values = [user, id, data.date, cellText(data.title), ids.join(','), new Date().toISOString()];
+  sheet.getRange(row || sheet.getLastRow() + 1, 1, 1, PICK_HEADERS.length).setValues([values]);
+  return { id: id, count: ids.length };
+}
+
+function getFlyerCandidates() {
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(CAND_SHEET_NAME);
+  var picks = getPicks();
+  if (!sheet || sheet.getLastRow() <= 1) return { computed_at: '', reason: '', candidates: [], picks: picks };
+  var rows = sheet.getRange(2, 1, sheet.getLastRow() - 1, CAND_HEADERS.length).getValues().filter(function(r) { return r[1]; });
+  var reason = '';
+  var list = [];
+  rows.forEach(function(r) {
+    var o = JSON.parse(r[1]);
+    if (o.ids) list.push(o); else reason = o.reason || '';
+  });
+  return { computed_at: rows.length ? isoText(rows[0][0]) : '', reason: reason, candidates: list, picks: picks };
+}
+
+function saveFlyerCandidates(data) {
+  var list = data && data.candidates;
+  if (!Array.isArray(list) || list.length > CAND_MAX) throw new Error('candidates must be 0-' + CAND_MAX);
+  if (!data.computed_at || isNaN(Date.parse(data.computed_at))) throw new Error('computed_at is required');
+  if (!list.length && !data.reason) throw new Error('reason is required when empty');
+  // 先に全部を作って確かめてから書く（途中で失敗しても前の候補が残るように）
+  var rows = list.map(function(c) {
+    if (!c.ids || !c.ids.length || c.ids.length > PLAN_MAX_PINS) throw new Error('ids must be 1-' + PLAN_MAX_PINS);
+    var json = JSON.stringify({ key: String(c.key), title: cellText(c.title), ids: c.ids.map(String), ng: Number(c.ng) || 0, walk_km: Number(c.walk_km) || 0 });
+    if (json.length > 49000) throw new Error('candidate is too large');
+    return [data.computed_at, json];
+  });
+  if (!rows.length) rows = [[data.computed_at, JSON.stringify({ reason: cellText(data.reason) })]];
+  var sheet = planSheet(CAND_SHEET_NAME, CAND_HEADERS);
+  while (rows.length < sheet.getLastRow() - 1) rows.push(['', '']); // 前の残りは空にする
+  sheet.getRange(2, 1, rows.length, CAND_HEADERS.length).setValues(rows);
+  return { count: list.length };
 }
 
 function jsonResponse(obj) {

@@ -1,7 +1,8 @@
 // 「今日の配布リスト」の受け取りと、道順画面の状態を端末に残す処理
-import { gasGet } from '../gasClient';
+import { gasGet, gasPost } from '../gasClient';
 import type { LatLng } from './graph';
 import type { Route } from './plan';
+import { todayText } from './candidates';
 
 export interface FlyerPlan { id: string; date: string; title: string; ids: string[] }
 
@@ -24,18 +25,49 @@ function write(key: string, value: unknown) {
   try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* 容量不足などは無視（開いている間は動く） */ }
 }
 
-export const cachedPlan = () => read<FlyerPlan>(PLAN_KEY);
+// 今日のリストは選んだ人ごと。端末の控えも名前ごとに分ける
+const planKey = (user: string) => `${PLAN_KEY}:${user}`;
+const pendingKey = (user: string) => `${PLAN_KEY}-pending:${user}`;
 
-/** サーバーの最新の配布リスト。取れないときは端末の控え */
-export async function fetchPlan(): Promise<{ plan: FlyerPlan | null; offline: boolean }> {
+// 名前で分ける前の控え（公開した直後に配っている途中でも続きが出るように）も見る
+export const cachedPlan = (user: string) => read<FlyerPlan>(planKey(user)) ?? read<FlyerPlan>(PLAN_KEY);
+
+/** 電波が無いときに選んだリストを、サーバーへ送り直す。送れなければ false */
+async function sendPending(user: string): Promise<boolean> {
+  const pending = read<FlyerPlan>(pendingKey(user));
+  if (!pending) return true;
+  // 日をまたいだ未送信は、新しいリストを上書きしないように捨てる
+  if (pending.date !== todayText()) { localStorage.removeItem(pendingKey(user)); return true; }
   try {
-    const res = await gasGet<FlyerPlan | null>('flyer_plan');
+    const res = await gasPost({ action: 'save_flyer_pick', data: { user, ...pending } });
+    if (!res.success) return false;
+    // 送っている間に選び直していたら、そちらは残す
+    if (read<FlyerPlan>(pendingKey(user))?.id === pending.id) localStorage.removeItem(pendingKey(user));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** サーバーの今日の配布リスト。取れないときは端末の控え */
+export async function fetchPlan(user: string): Promise<{ plan: FlyerPlan | null; offline: boolean }> {
+  if (!(await sendPending(user))) return { plan: cachedPlan(user), offline: true };
+  try {
+    const res = await gasGet<FlyerPlan | null>('flyer_plan', { user });
     if (res.success) {
-      write(PLAN_KEY, res.data ?? null);
+      write(planKey(user), res.data ?? null);
       return { plan: res.data ?? null, offline: false };
     }
   } catch { /* 電波が無い */ }
-  return { plan: cachedPlan(), offline: true };
+  return { plan: cachedPlan(user), offline: true };
+}
+
+/** 候補を今日のリストにする。端末にはすぐ反映し、サーバーへは後から送れる */
+export function choosePlan(user: string, title: string, ids: string[]): { plan: FlyerPlan; sent: Promise<boolean> } {
+  const plan = { id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`, date: todayText(), title, ids };
+  write(planKey(user), plan);
+  write(pendingKey(user), plan);
+  return { plan, sent: sendPending(user) };
 }
 
 export function loadState(planId: string): Saved {

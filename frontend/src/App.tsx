@@ -133,6 +133,7 @@ export default function App() {
             properties={properties}
             ownProperties={visibleProperties}
             userPosition={userPosition}
+            userName={userName}
             onUpdate={updateProperty}
             onClose={() => setView('map')}
           />

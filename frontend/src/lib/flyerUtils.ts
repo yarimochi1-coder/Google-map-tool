@@ -84,3 +84,16 @@ export function isDistributedSince(entries: FlyerEntry[], ymd: string): boolean 
     return k !== '' && num(k) >= num(ymd);
   });
 }
+
+// 最後に配った日（yyyy-MM-dd）。記録が無ければ ''
+export function latestDistributionDay(entries: FlyerEntry[]): string {
+  let best = '';
+  for (const e of entries) {
+    const k = dayKey(e.date);
+    if (!k) continue;
+    const [y, m, d] = k.split('-');
+    const day = `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
+    if (day > best) best = day;
+  }
+  return best;
+}
