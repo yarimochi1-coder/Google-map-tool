@@ -31,3 +31,4 @@ function call<T>(req: Request): Promise<T> {
 export const requestRoute = (start: LatLng, stops: Stop[], end: LatLng) =>
   call<Route & { roadsOk: boolean }>({ type: 'plan', start, stops, end });
 export const requestSummary = (points: Stop[]) => call<Summary>({ type: 'summary', points });
+export const requestMeasure = (points: LatLng[]) => call<number>({ type: 'measure', points });

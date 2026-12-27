@@ -13,6 +13,8 @@ export interface Saved {
   route: Route | null;
   skipped: string[];
   driveKeys: string[]; // 車で回る順
+  excluded?: string[]; // 今日は行かないと決めた家（飛ばした家は後で回る。こちらは回らない）
+  last?: LatLng;       // 最後に配った家の場所（位置が取れないときの出発点）
 }
 
 const PLAN_KEY = 'paint-map-flyer-plan';

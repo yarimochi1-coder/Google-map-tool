@@ -38,7 +38,8 @@ async function graphFor(points: LatLng[]) {
 
 export type Request =
   | { type: 'plan'; start: LatLng; stops: Stop[]; end: LatLng }
-  | { type: 'summary'; points: Stop[] };
+  | { type: 'summary'; points: Stop[] }
+  | { type: 'measure'; points: LatLng[] }; // この順に歩いたときの道のり
 
 /** まとまり分けと、まとまりごとの歩く距離（配り漏れは 0） */
 export interface Summary { groups: Group[]; meters: number[] }
@@ -49,6 +50,10 @@ self.onmessage = async (e: MessageEvent<Request & { seq: number }>) => {
     if (m.type === 'plan') {
       const { g, ok } = await graphFor([m.start, m.end, ...m.stops]);
       self.postMessage({ seq: m.seq, result: { ...planRoute(g, m.start, m.stops, m.end), roadsOk: ok } });
+    } else if (m.type === 'measure') {
+      const { g } = await graphFor(m.points);
+      const snaps = m.points.map((p) => g.snap(p));
+      self.postMessage({ seq: m.seq, result: snaps.slice(1).reduce((s, b, i) => s + g.path(snaps[i], b).meters, 0) });
     } else {
       const { g } = await graphFor(m.points);
       const groups = walkGroups(g, m.points);
