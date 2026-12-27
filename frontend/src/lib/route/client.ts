@@ -3,6 +3,8 @@ import type { Route, Stop } from './plan';
 import type { LatLng } from './graph';
 
 let worker: Worker | null = null;
+let blocked: number[][] = []; // 通れない区間。どの計算にも付けて渡す
+export const setBlockedLines = (lines: number[][]) => { blocked = lines; };
 let seq = 0;
 const waiting = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
 
@@ -24,7 +26,7 @@ function call<T>(req: Request): Promise<T> {
   }
   return new Promise<T>((resolve, reject) => {
     waiting.set(++seq, { resolve: resolve as (v: unknown) => void, reject });
-    worker!.postMessage({ ...req, seq });
+    worker!.postMessage({ ...req, blocked, seq });
   });
 }
 
@@ -32,3 +34,4 @@ export const requestRoute = (start: LatLng, stops: Stop[], end: LatLng) =>
   call<Route & { roadsOk: boolean }>({ type: 'plan', start, stops, end });
 export const requestSummary = (points: Stop[]) => call<Summary>({ type: 'summary', points });
 export const requestMeasure = (points: LatLng[]) => call<number>({ type: 'measure', points });
+export const requestSection = (at: LatLng) => call<number[] | null>({ type: 'section', points: [at] });
