@@ -6,7 +6,9 @@ export const LINK_WALK_M = 500; // いちばん近い家どうしが歩いてこ
 export const MIN_GROUP = 200;
 export const MAX_GROUP = 300;   // これを超えるまとまりは、200〜300件ずつに分ける
 export const FAR = 5;           // これより少ないまとまりは「離れた家」にまとめる
-export const MIN_STOP = 50;     // これより少ない所は車を停める所にせず「配り漏れ」（次に回す）。flyer_area.py と同じ
+export const MIN_STOP = 150;    // 車を停める所は、この件数以上。flyer_area.py と同じ
+export const JOIN_WALK_M = 1000; // 件数が足りない所は、歩いてこの距離以内の隣の所と合わせて1つにする
+export const MAX_STOP = 300;    // 合わせた後の上限（候補は200〜300件）
 
 export interface Group { members: number[]; far: boolean; small: boolean } // small=配り漏れ
 type Link = [number, number, number];
@@ -78,9 +80,31 @@ export function splitGroups(points: LatLng[], links: Link[]): number[][] {
   return parts.filter((p) => p.length);
 }
 
+/** 150件に足りない所を、近い組から順に隣と合わせる（500mを超えても、歩いて1km以内なら） */
+export function joinSmall(parts: number[][], links: Link[], n: number): number[][] {
+  const partOf = new Int32Array(n);
+  parts.forEach((p, k) => p.forEach((i) => { partOf[i] = k; }));
+  const gaps = new Map<string, [number, number, number]>(); // [道のり, 所, 所]
+  for (const [i, j, d] of links) {
+    const a = Math.min(partOf[i], partOf[j]), b = Math.max(partOf[i], partOf[j]);
+    if (a !== b && d < (gaps.get(`${a},${b}`)?.[0] ?? Infinity)) gaps.set(`${a},${b}`, [d, a, b]);
+  }
+  const parent = parts.map((_, k) => k);
+  const find = (k: number): number => (parent[k] === k ? k : (parent[k] = find(parent[k])));
+  const size = parts.map((p) => p.length);
+  for (const [, x, y] of [...gaps.values()].sort((p, q) => p[0] - q[0] || p[1] - q[1] || p[2] - q[2])) {
+    const a = find(x), b = find(y);
+    if (a === b || (size[a] >= MIN_STOP && size[b] >= MIN_STOP) || size[a] + size[b] > MAX_STOP) continue;
+    parent[b] = a; size[a] += size[b];
+  }
+  const joined = new Map<number, number[]>();
+  parts.forEach((p, k) => joined.set(find(k), [...(joined.get(find(k)) ?? []), ...p]));
+  return [...joined.values()];
+}
+
 /** 画面に出す形：歩いて回るまとまりと、最後に「離れた家」 */
 export function walkGroups(graph: RoadGraph, points: LatLng[]): Group[] {
-  const all = splitGroups(points, graph.links(points, LINK_WALK_M));
+  const all = joinSmall(splitGroups(points, graph.links(points, LINK_WALK_M)), graph.links(points, JOIN_WALK_M), points.length);
   const far = all.filter((g) => g.length < FAR).flat();
   const groups: Group[] = all.filter((g) => g.length >= FAR).sort((a, b) => b.length - a.length)
     .map((members) => ({ members, far: false, small: members.length < MIN_STOP }));
