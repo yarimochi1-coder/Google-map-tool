@@ -35,6 +35,8 @@ interface GroupView { key: string; far: boolean; small: boolean; pins: Pin[]; ce
 
 // 寄り道用: 今いる場所のこの範囲にある、リスト（今いる停める所）以外のピンも押せるようにする
 const NEARBY_M = 150;
+const MENU_KEY = 'paint-map-route-menu'; // 下のメニューの開け閉めを覚える
+const UNDO_MS = 6000;                     // 押した直後に「取り消す」を出しておく時間
 const SUGGEST_M = 100;           // 組み直すとこれ以上短くなるときだけ提案する
 const SNOOZE_MS = 10 * 60_000;   // 提案を閉じたら、しばらく出さない
 const OVERLAP_PX = 28;  // 画面上でこれより近いピンは重なっているとみなし、選び直せるようにする
@@ -172,6 +174,8 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
   const [openSmall, setOpenSmall] = useState(false);
   const [flyers, setFlyers] = useState(getActiveFlyers);
   const tapLock = useRef(0);
+  const [menuOpen, setMenuOpen] = useState(() => { try { return localStorage.getItem(MENU_KEY) === 'open'; } catch { return false; } });
+  const [oldUndo, setOldUndo] = useState<object | null>(null); // 時間がたった「取り消す」。メニューの中だけに残す
   const [suggestion, setSuggestion] = useState<{ sig: string; meters: number } | null>(null);
   const [snoozed, setSnoozed] = useState(false);
   const [draft, setDraft] = useState<LatLng | null>(null); // 足そうとしている家（まだ保存していない）
@@ -332,6 +336,11 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
     return () => { alive = false; clearTimeout(timer); };
   }, [sig]); // eslint-disable-line react-hooks/exhaustive-deps
   const suggested = sig && suggestion?.sig === sig && suggestion.meters >= SUGGEST_M ? suggestion.meters : 0;
+  useEffect(() => {
+    if (!undo) return;
+    const timer = setTimeout(() => setOldUndo(undo), UNDO_MS);
+    return () => clearTimeout(timer);
+  }, [undo]);
   useEffect(() => {
     if (!snoozed) return;
     const timer = setTimeout(() => setSnoozed(false), SNOOZE_MS);
@@ -593,6 +602,12 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
     );
   }
 
+  const flyerPicker = <FlyerPicker active={flyers} onChange={(names) => { setActiveFlyers(names); setFlyers(names); setError(''); }} />;
+  const toggleMenu = () => {
+    setMenuOpen((v) => !v);
+    try { localStorage.setItem(MENU_KEY, menuOpen ? 'closed' : 'open'); } catch { /* 覚えられなくても動く */ }
+  };
+
   if (!group) {
     const counted = stops.reduce((s, g) => s + g.pins.length, 0);
     const left = stops.reduce((s, g) => s + g.pins.filter(isLeft).length, 0);
@@ -781,27 +796,14 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
         
         ) : (<>
         {busy && <p className="text-center text-sm font-bold text-blue-500">道順を計算中…</p>}
-
-        <p><RedCounts red={remaining.filter((p) => p.red).length} yellow={remaining.filter((p) => !p.red).length} /></p>
-        {next && !next.red && group.pins.some((p) => p.red) && !remaining.some((p) => p.red) && (
-          <p className="text-xs font-bold text-gray-700">赤（2か月以上）は配り終えました。ここからは足す分の黄色です。ここで終えても大丈夫です。</p>
-        )}
-
-        <FlyerPicker active={flyers} onChange={(names) => { setActiveFlyers(names); setFlyers(names); setError(''); }} />
+        {!flyers.length && flyerPicker}
 
         {peeked ? (
           <p className="text-xs text-gray-500">ここは件数が少ないので、車を停めて回る所には入れていません。近くに寄った時は、点を押して「配った」を付けられます。</p>
         ) : !route ? (
-          <>
-            <p className="text-xs text-gray-500">車を停めた場所で押すと、そこから回って車に戻る順番が出ます。</p>
-            <button onClick={park} disabled={busy || !todo.length} className={`${big} w-full bg-blue-500 text-white`}>
-              🚗 ここに車を停めた
-            </button>
-            {single && <button onClick={() => setChoosing(true)} className={`${small} w-full`}>別の候補を見る</button>}
-            {single && smalls.length > 0 && (
-              <button onClick={() => { setShowList(true); setOpenSmall(true); }} className="w-full min-h-10 text-xs font-bold text-gray-500">配り漏れ {smallLeft}件（次に回します）</button>
-            )}
-          </>
+          <button onClick={park} disabled={busy || !todo.length} className={`${big} w-full bg-blue-500 text-white`}>
+            🚗 ここに車を停めた
+          </button>
         ) : (
           <>
             {route.roads !== ROADS_VERSION && (
@@ -811,11 +813,14 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
             )}
             {suggested > 0 && route.roads === ROADS_VERSION && (
               <div className="flex gap-1">
-                <button onClick={reorder} disabled={busy} className="min-h-12 flex-1 rounded-xl border border-blue-300 bg-blue-50 px-2 text-xs font-bold text-blue-700">
-                  今いる場所から組み直す（約{formatMeters(suggested)}短くなります）
+                <button onClick={reorder} disabled={busy} className={`${menuOpen ? 'min-h-12' : 'min-h-9'} flex-1 rounded-xl border border-blue-300 bg-blue-50 px-2 text-xs font-bold text-blue-700`}>
+                  {menuOpen ? `今いる場所から組み直す（約${formatMeters(suggested)}短くなります）` : `組み直すと約${formatMeters(suggested)}短くなります`}
                 </button>
-                <button onClick={() => setSnoozed(true)} aria-label="提案を閉じる" className="min-h-12 w-12 shrink-0 rounded-xl bg-gray-100 text-gray-500 font-bold">×</button>
+                <button onClick={() => setSnoozed(true)} aria-label="提案を閉じる" className={`${menuOpen ? 'min-h-12' : 'min-h-9'} w-12 shrink-0 rounded-xl bg-gray-100 text-gray-500 font-bold`}>×</button>
               </div>
+            )}
+            {next && !next.red && group.pins.some((p) => p.red) && !remaining.some((p) => p.red) && (
+              <p className="text-xs font-bold text-gray-700">赤（2か月以上）は配り終えました。ここからは足す分の黄色です。ここで終えても大丈夫です。</p>
             )}
             {next ? (
               <>
@@ -844,20 +849,39 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
                 </button>
               </>
             )}
-            {goingBack && <p className="text-sm font-bold text-green-700">車まで {formatMeters(goingBack.meters)}（緑の線）</p>}
-            <div className="grid grid-cols-3 gap-2">
-              <button className={small} disabled={busy || !from || !todo.length} onClick={reorder}>残りを<br />並べ直す</button>
-              <button className={small} disabled={busy || !userPosition || !todo.length} onClick={park}>車を<br />停め直した</button>
-              <button className={`${small} ${goingBack ? '!bg-green-500 !text-white' : ''}`} disabled={busy} onClick={() => (goingBack ? setGoingBack(null) : backToCar())}>
-                {goingBack ? <>道順に<br />戻る</> : <>車に<br />戻る</>}
-              </button>
-            </div>
-            {single && <button onClick={() => setChoosing(true)} className={`${small} w-full`}>別の候補を見る</button>}
-            {single && smalls.length > 0 && (
-              <button onClick={() => { setShowList(true); setOpenSmall(true); }} className="w-full min-h-10 text-xs font-bold text-gray-500">配り漏れ {smallLeft}件（次に回します）</button>
+            {goingBack && (
+              <div className="flex items-center gap-2">
+                <p className="flex-1 text-sm font-bold text-green-700">車まで {formatMeters(goingBack.meters)}（緑の線）</p>
+                <button className={`${small} px-4`} onClick={() => setGoingBack(null)}>道順に戻る</button>
+              </div>
             )}
           </>
         )}
+
+        {!menuOpen && undo && undo !== oldUndo && (
+          <button className={`${small} w-full`} onClick={() => { undo.run(); setUndo(null); }}>↩ {undo.label}</button>
+        )}
+        <button onClick={toggleMenu} aria-expanded={menuOpen} className="w-full min-h-11 rounded-xl border border-gray-200 text-sm font-bold text-gray-500 active:bg-gray-100">
+          {menuOpen ? 'メニューを閉じる ▾' : 'メニュー ▴'}
+        </button>
+        {menuOpen && (
+          <div className="max-h-[35vh] overflow-y-auto space-y-2">
+            <p><RedCounts red={remaining.filter((p) => p.red).length} yellow={remaining.filter((p) => !p.red).length} /></p>
+            {flyers.length > 0 && flyerPicker}
+            {!peeked && !route && <p className="text-xs text-gray-500">車を停めた場所で押すと、そこから回って車に戻る順番が出ます。</p>}
+            {!peeked && route && (
+              <div className="grid grid-cols-3 gap-2">
+                <button className={small} disabled={busy || !from || !todo.length} onClick={reorder}>残りを<br />並べ直す</button>
+                <button className={small} disabled={busy || !userPosition || !todo.length} onClick={park}>車を<br />停め直した</button>
+                <button className={`${small} ${goingBack ? '!bg-green-500 !text-white' : ''}`} disabled={busy} onClick={() => (goingBack ? setGoingBack(null) : backToCar())}>
+                  {goingBack ? <>道順に<br />戻る</> : <>車に<br />戻る</>}
+                </button>
+              </div>
+            )}
+            {!peeked && single && <button onClick={() => setChoosing(true)} className={`${small} w-full`}>別の候補を見る</button>}
+            {!peeked && single && smalls.length > 0 && (
+              <button onClick={() => { setShowList(true); setOpenSmall(true); }} className="w-full min-h-10 text-xs font-bold text-gray-500">配り漏れ {smallLeft}件（次に回します）</button>
+            )}
             {(undo || skippedHere.length > 0 || excludedHere.length > 0) && (
               <div className="flex gap-2">
                 {undo && <button className={`${small} flex-1`} onClick={() => { undo.run(); setUndo(null); }}>↩ {undo.label}</button>}
@@ -865,6 +889,8 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
                 {excludedHere.length > 0 && <button className={`${small} flex-1`} onClick={includeAll}>行かない{excludedHere.length}件を戻す</button>}
               </div>
             )}
+          </div>
+        )}
         </>)}
       </div>
       {detail && (
