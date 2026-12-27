@@ -8,6 +8,7 @@ import { FlyerPicker } from './FlyerPicker';
 import { RedCounts } from './RedCounts';
 import { AddHousePanel, PAINTED_BUTTON } from './AddHousePanel';
 import { LongPress } from './LongPress';
+import { PropertyDetail } from './PropertyDetail';
 import { isRedOn, redRank, RED_COLOR, YELLOW_COLOR } from '../lib/route/red';
 import { toDay, todayDay } from '../lib/areaColor/dates';
 import { metersBetween, type LatLng } from '../lib/route/graph';
@@ -35,6 +36,7 @@ interface GroupView { key: string; far: boolean; small: boolean; pins: Pin[]; ce
 const NEARBY_M = 150;
 const SUGGEST_M = 100;           // 組み直すとこれ以上短くなるときだけ提案する
 const SNOOZE_MS = 10 * 60_000;   // 提案を閉じたら、しばらく出さない
+const OVERLAP_PX = 28;  // 画面上でこれより近いピンは重なっているとみなし、選び直せるようにする
 const SAME_HOUSE_M = 8; // 家を足すとき、これより近い所にあるピンは同じ家とみなして知らせる
 
 interface RouteViewProps {
@@ -45,6 +47,8 @@ interface RouteViewProps {
   onUpdate: (id: string, changes: Partial<Property>) => void;
   onAdd: (at: LatLng, status: PropertyStatus, flyerNames: string[]) => Promise<string>; // 新しいピンの id を返す
   onRemove: (id: string) => void;
+  onUpdateStatus: (id: string, status: PropertyStatus) => void;
+  onIncrementVisit: (id: string) => void;
   onClose: () => void;
 }
 
@@ -109,8 +113,8 @@ const PIN_CLASS: Record<PinState, string> = {
   skipped: 'w-6 h-6 text-[11px] bg-white text-gray-500 border-2 border-gray-400',
 };
 
-const PinMarker = memo(function PinMarker({ id, lat, lng, red, label, state, onTap }: {
-  id: string; lat: number; lng: number; red: boolean; label: string; state: PinState; onTap: (id: string) => void;
+const PinMarker = memo(function PinMarker({ id, lat, lng, red, label, state, picked, onTap }: {
+  id: string; lat: number; lng: number; red: boolean; label: string; state: PinState; picked: boolean; onTap: (id: string) => void;
 }) {
   // 配る前の家は、赤（2か月以上）か黄色（1か月以上）で塗る
   const color = red ? RED_COLOR : YELLOW_COLOR;
@@ -119,7 +123,7 @@ const PinMarker = memo(function PinMarker({ id, lat, lng, red, label, state, onT
   const position = useMemo(() => ({ lat, lng }), [lat, lng]);
   return (
     <AdvancedMarker position={position} onClick={() => onTap(id)} zIndex={state === 'next' ? 1000 : state === 'soon' ? 20 : state === 'todo' ? 10 : 1}>
-      <div data-pin={id} className={`rounded-full flex items-center justify-center font-bold shadow ${PIN_CLASS[state]}`} style={{ transform: 'translateY(50%)', ...paint }}>
+      <div data-pin={id} className={`rounded-full flex items-center justify-center font-bold shadow ${PIN_CLASS[state]} ${picked ? 'outline outline-4 outline-fuchsia-500' : ''}`} style={{ transform: 'translateY(50%)', ...paint }}>
         {state === 'done' || state === 'todo' || state === 'extra' ? '' : label}
       </div>
     </AdvancedMarker>
@@ -147,7 +151,7 @@ function HereButton({ position }: { position: LatLng | null }) {
   );
 }
 
-function RouteScreen({ properties, ownProperties, userPosition, userName, onUpdate, onAdd, onRemove, onClose }: RouteViewProps) {
+function RouteScreen({ properties, ownProperties, userPosition, userName, onUpdate, onAdd, onRemove, onUpdateStatus, onIncrementVisit, onClose }: RouteViewProps) {
   useWakeLock();
   const [plan, setPlan] = useState<FlyerPlan | null>(() => cachedPlan(userName));
   // true=候補を見る / false=道順。null の間は、今日のリストがあるかで決める
@@ -155,7 +159,7 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
   const [loading, setLoading] = useState(true);
   const [offline, setOffline] = useState(false);
   const [saved, setSaved] = useState<Saved>(() => loadState(cachedPlan(userName)?.id ?? ''));
-  const [summary, setSummary] = useState<{ shape: string; groups: { key: string; far: boolean; small: boolean; members: (LatLng & { id: string })[]; center: LatLng; meters: number }[] }>({ shape: '', groups: [] });
+  const [summary, setSummary] = useState<{ planId?: string; shape: string; groups: { key: string; far: boolean; small: boolean; members: (LatLng & { id: string })[]; center: LatLng; meters: number }[] }>({ shape: '', groups: [] });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [tapped, setTapped] = useState<string | null>(null);
@@ -172,6 +176,12 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
   const [draft, setDraft] = useState<LatLng | null>(null); // 足そうとしている家（まだ保存していない）
   const [added, setAdded] = useState<string[]>([]);        // この画面で足した家。離れても地図に出す
   const [adding, setAdding] = useState(false);
+  const [detailId, setDetailId] = useState<string | null>(null); // 「くわしく」で開いているピン
+  const [moving, setMoving] = useState<{ id: string; lat: number; lng: number } | null>(null); // 位置を直している途中
+  const [around, setAround] = useState<string[]>([]);           // 押した所で重なっているピン（近い順）
+  const zoom = useRef(17);
+  // 停める所の分け方は、最初に見た位置で固定する。位置を直したり削除したりしても、分け直して画面が飛ばないように
+  const [snap, setSnap] = useState<{ planId: string; pins: globalThis.Map<string, Pin> }>({ planId: '', pins: new globalThis.Map() });
 
   const apply = useCallback((r: { plan: FlyerPlan | null; offline: boolean }) => {
     setPlan(r.plan);
@@ -191,17 +201,22 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
     let missing = 0;
     for (const id of plan?.ids ?? []) {
       const p = byId.get(id);
-      if (!p) { missing++; continue; }
+      if (!p) { if (!saved.removed?.includes(id)) missing++; continue; }
       const red = isRedOn(p.flyer_name, p.flyer_distributed, toDay(plan!.date) ?? todayDay());
       const pin = { id, lat: p.lat, lng: p.lng, red, done: isDistributedSince(parseFlyers(p.flyer_name, p.flyer_distributed), plan!.date) };
       listed.push(pin);
       if (p.status !== 'completed' && p.status !== 'impossible') list.push(pin);
     }
     return { pins: list, listed, missing };
-  }, [plan, properties]);
+  }, [plan, properties, saved.removed]);
+
+  if (plan && (snap.planId !== plan.id || listed.some((p) => !snap.pins.has(p.id)))) {
+    const kept = snap.planId === plan.id ? snap.pins : new globalThis.Map<string, Pin>();
+    setSnap({ planId: plan.id, pins: new globalThis.Map([...listed.map((p) => [p.id, p] as const), ...kept]) });
+  }
 
   // 停める所の分け方は位置だけで決まる（配った・配っていないでは変わらない）
-  const shape = listed.map((p) => `${p.id},${p.lat},${p.lng},${Number(p.red)}`).sort().join('|');
+  const shape = [...snap.pins.values()].map((p) => `${p.id},${p.lat},${p.lng},${Number(p.red)}`).sort().join('|');
   // 道のりの計算が要るので、別のスレッドで分ける。分け終わるまでは一覧を出さない
   useEffect(() => {
     let alive = true;
@@ -211,6 +226,7 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
       .then((r) => {
         if (!alive) return;
         setSummary({
+          planId: snap.planId,
           shape,
           groups: r.groups.map((g, i) => {
             const members = g.members.map((k) => sorted[k]);
@@ -220,8 +236,9 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
       })
       .catch((e) => { if (alive) setError(e instanceof Error ? e.message : '回る順を準備できませんでした'); });
     return () => { alive = false; };
-  }, [shape]);
-  const membership = useMemo(() => (summary.shape === shape ? summary.groups : []), [summary, shape]);
+  }, [shape]); // eslint-disable-line react-hooks/exhaustive-deps
+  // 分け直している間は、同じリストの前の分け方を出し続ける
+  const membership = useMemo(() => (summary.planId === plan?.id ? summary.groups : []), [summary, plan?.id]);
   const grouping = shape !== '' && summary.shape !== shape;
 
   const groups: GroupView[] = useMemo(() => {
@@ -245,7 +262,7 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
   // 車で回る順は、最初に開いたときの場所から決めて固定する
   const near = membership.filter((g) => !g.small);
   // 赤い所が必ず先。同じ色どうしは移動が短くなる順（停める所が変わったか、赤が後ろに来ていたら決め直す）
-  const redIds = new Set(listed.filter((p) => p.red).map((p) => p.id));
+  const redIds = new Set(pins.filter((p) => p.red).map((p) => p.id));
   const rankOf = (g: (typeof near)[number]) => redRank(g.members.map((m) => ({ red: redIds.has(m.id) })));
   const savedRanks = saved.driveKeys.map((k) => near.find((g) => g.key === k)).map((g) => (g ? rankOf(g) : -1));
   if (near.length && (saved.driveKeys.length !== near.length || savedRanks.some((r, i) => r < 0 || r < savedRanks[i - 1]))) {
@@ -269,7 +286,7 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
   const single = stops.length === 1;
 
   const peeked = smalls.find((g) => g.key === peek) ?? null;
-  // 更新で停める所の目印が変わっても、道順の続きがある所に戻る
+  // 削除などで停める所の目印が変わっても、道順の続きがある所に戻る
   const current = stops.find((g) => g.key === saved.groupKey)
     ?? (saved.groupKey ? stops.find((g) => g.pins.some((p) => saved.route?.ids.includes(p.id))) : undefined);
   const group = peeked ?? (showList ? null : single ? stops[0] : current ?? null);
@@ -404,6 +421,24 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
   }
   const startDraft = (at: LatLng) => { setDraft(at); setTapped(null); setError(''); };
 
+  const startMove = (pin: Pin) => { setMoving({ id: pin.id, lat: pin.lat, lng: pin.lng }); setTapped(null); setError(''); };
+  const applyMove = () => {
+    const property = moving && properties.find((p) => p.id === moving.id);
+    if (!moving || !property) { setMoving(null); return; }
+    const before = { lat: property.lat, lng: property.lng };
+    onUpdate(moving.id, { lat: moving.lat, lng: moving.lng });
+    setUndo({ label: '位置の直し を取り消す', run: () => onUpdate(moving.id, before) });
+    setMoving(null);
+  };
+  // 詳細を閉じたら、押した家の欄も閉じて道順の続きに戻る
+  const closeDetail = () => { setDetailId(null); setTapped(null); };
+  const detail = detailId && canEdit(detailId) ? properties.find((p) => p.id === detailId) ?? null : null;
+  const remove = (id: string) => {
+    onRemove(id);
+    setSaved((s) => ({ ...s, removed: [...(s.removed ?? []), id] }));
+    setDetailId(null); setTapped(null); setUndo(null);
+  };
+
   const addHouse = async (kind: 'distributed' | 'only' | 'completed') => {
     if (!draft || adding) return;
     setAdding(true);
@@ -463,7 +498,6 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
     }
   };
 
-  const onTapPin = useCallback((id: string) => setTapped(id), []);
 
   // 寄り道の相手: 今いる場所の近くの、今の停める所以外の家（リストの別の停める所と、リスト外の自分に見えるピン）
   const extras: Pin[] = [];
@@ -480,7 +514,16 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
     const other = groups.find((g) => g.pins.some((p) => p.id === id));
     return other ? `${nameOf(other.key)}の家` : '今日のリスト外';
   };
-  const tappedPin = tapped ? byId.get(tapped) ?? extras.find((p) => p.id === tapped) : null;
+  const shown = [...(group?.pins ?? []), ...extras];
+  const tappedPin = tapped ? shown.find((p) => p.id === tapped) : null;
+  // ピンが重なっている所は、押したピンに近い順に選び直せるようにする
+  const onTapPin = (id: string) => {
+    const at = shown.find((p) => p.id === id);
+    if (!at || draft || moving) return;
+    const reach = (156543 * Math.cos((at.lat * Math.PI) / 180) / 2 ** zoom.current) * OVERLAP_PX;
+    setAround(shown.filter((p) => metersBetween(at, p) <= reach).sort((a, b) => metersBetween(at, a) - metersBetween(at, b)).map((p) => p.id));
+    setTapped(id);
+  };
   const numberOf = new globalThis.Map((route?.ids ?? []).map((id, i) => [id, i + 1]));
 
   // 線は道順か次の家が変わったときだけ引き直す（現在地が動くたびには引き直さない）
@@ -623,16 +666,22 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
           gestureHandling="greedy"
           disableDefaultUI={true}
           clickableIcons={false}
+          onCameraChanged={(e) => { zoom.current = e.detail.zoom; }}
           style={{ width: '100%', height: '100%' }}
         >
-          <Markers pins={group.pins} extras={extras} soon={soon} skipped={skipped} excluded={excluded} nextId={next?.id} numberOf={numberOf} onTap={onTapPin} car={peeked ? null : saved.car} user={userPosition} />
-          <LongPress onPress={startDraft} />
+          <Markers pins={group.pins.filter((p) => p.id !== moving?.id)} extras={extras.filter((p) => p.id !== moving?.id)} picked={tappedPin?.id} soon={soon} skipped={skipped} excluded={excluded} nextId={next?.id} numberOf={numberOf} onTap={onTapPin} car={peeked ? null : saved.car} user={userPosition} />
+          <LongPress onPress={(at) => (moving ? setMoving({ id: moving.id, ...at }) : startDraft(at))} />
+          {moving && (
+            <AdvancedMarker position={moving} draggable onDragEnd={(e) => { if (e.latLng) setMoving({ id: moving.id, lat: e.latLng.lat(), lng: e.latLng.lng() }); }} zIndex={3000}>
+              <div data-draft className="w-12 h-12 rounded-full bg-white border-4 border-blue-600 text-blue-600 text-2xl font-bold flex items-center justify-center shadow-xl">✥</div>
+            </AdvancedMarker>
+          )}
           {draft && (
             <AdvancedMarker position={draft} draggable onDragEnd={(e) => { if (e.latLng) setDraft({ lat: e.latLng.lat(), lng: e.latLng.lng() }); }} zIndex={3000}>
               <div data-draft className="w-12 h-12 rounded-full bg-white border-4 border-fuchsia-600 text-fuchsia-600 text-3xl font-bold flex items-center justify-center shadow-xl">＋</div>
             </AdvancedMarker>
           )}
-          {!draft && <AddHereButton position={userPosition} onPress={startDraft} />}
+          {!draft && !moving && <AddHereButton position={userPosition} onPress={startDraft} />}
         </Map>
         <Fit points={fitPoints} stamp={fitStamp} />
         {!goingBack && <Follow target={next} />}
@@ -648,7 +697,15 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
 
       <div className="bg-white border-t border-gray-200 p-3 space-y-2 safe-bottom">
         {error && <p className="text-xs text-red-600 font-bold">{error}</p>}
-        {draft ? (
+        {moving ? (
+          <div className="space-y-2">
+            <p className="text-xs text-gray-500">ピンを指で動かして、正しい家の上に合わせてください（地図の長押しでも移せます）。</p>
+            <div className="grid grid-cols-[1fr_2fr] gap-2">
+              <button onClick={() => setMoving(null)} className={`${big} bg-gray-100 text-gray-600`}>やめる</button>
+              <button onClick={applyMove} className={`${big} bg-blue-500 text-white`}>この位置にする</button>
+            </div>
+          </div>
+        ) : draft ? (
           <AddHousePanel
             key={existing?.id ?? 'new'}
             existing={existing && {
@@ -663,8 +720,7 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
             onComplete={() => { complete(existing!.id); setDraft(null); }}
             onCancel={() => setDraft(null)}
           />
-        ) : (<>
-        {tappedPin && (
+        ) : tappedPin ? (
           <div className="space-y-2 rounded-xl border border-blue-300 bg-blue-50 p-2">
             <div className="flex items-center gap-2">
               <p className="flex-1 text-sm font-bold">
@@ -673,6 +729,16 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
               </p>
               <button className={`${small} px-4`} onClick={() => setTapped(null)}>閉じる</button>
             </div>
+            {around.length > 1 && (
+              <div className="flex flex-wrap items-center gap-1">
+                <span className="text-xs text-gray-500">重なっている家:</span>
+                {around.map((id) => (
+                  <button key={id} data-around={id} onClick={() => setTapped(id)} className={`min-h-11 min-w-11 rounded-lg px-2 text-sm font-bold ${id === tappedPin.id ? 'bg-blue-600 text-white' : 'bg-white border border-gray-300 text-gray-700'}`}>
+                    {numberOf.has(id) ? `${numberOf.get(id)}番` : '番号なし'}
+                  </button>
+                ))}
+              </div>
+            )}
             {!tappedPin.done && (
               <div className="flex gap-2">
                 {route && byId.has(tappedPin.id) && (
@@ -691,10 +757,18 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
             {!tappedPin.done && route && byId.has(tappedPin.id) && !excluded.has(tappedPin.id) && (
               <button className={`${small} w-full`} onClick={() => exclude(tappedPin)}>今日はこの家には行かない</button>
             )}
-            {canEdit(tappedPin.id) && <button className={`${PAINTED_BUTTON} w-full`} disabled={busy} onClick={() => complete(tappedPin.id)}>⭐ 塗装済みにする</button>}
+            {canEdit(tappedPin.id) && (
+              <>
+                <button className={`${PAINTED_BUTTON} w-full`} disabled={busy} onClick={() => complete(tappedPin.id)}>⭐ 塗装済みにする</button>
+                <div className="flex gap-2">
+                  <button className={`${small} flex-1`} onClick={() => startMove(tappedPin)}>位置を直す</button>
+                  <button className={`${small} flex-1`} onClick={() => setDetailId(tappedPin.id)}>くわしく</button>
+                </div>
+              </>
+            )}
           </div>
-        )}
-
+        
+        ) : (<>
         {busy && <p className="text-center text-sm font-bold text-blue-500">道順を計算中…</p>}
 
         <p><RedCounts red={remaining.filter((p) => p.red).length} yellow={remaining.filter((p) => !p.red).length} /></p>
@@ -777,12 +851,27 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
             )}
         </>)}
       </div>
+      {detail && (
+        <>
+          {/* 後ろの「配った」などを押し間違えないように覆う */}
+          <div className="fixed inset-0 z-40 bg-black/30" onClick={closeDetail} />
+          <PropertyDetail
+            key={detail.id}
+            property={detail}
+            onUpdateStatus={onUpdateStatus}
+            onUpdate={onUpdate}
+            onIncrementVisit={onIncrementVisit}
+            onDelete={remove}
+            onClose={closeDetail}
+          />
+        </>
+      )}
     </div>
   );
 }
 
-function Markers({ pins, extras, soon, skipped, excluded, nextId, numberOf, onTap, car, user }: {
-  pins: Pin[]; extras: Pin[]; soon: Set<string>; skipped: Set<string>; excluded: Set<string>; nextId?: string; numberOf: globalThis.Map<string, number>;
+function Markers({ picked, pins, extras, soon, skipped, excluded, nextId, numberOf, onTap, car, user }: {
+  picked?: string; pins: Pin[]; extras: Pin[]; soon: Set<string>; skipped: Set<string>; excluded: Set<string>; nextId?: string; numberOf: globalThis.Map<string, number>;
   onTap: (id: string) => void; car: LatLng | null; user: LatLng | null;
 }) {
   return (
@@ -791,11 +880,11 @@ function Markers({ pins, extras, soon, skipped, excluded, nextId, numberOf, onTa
         <PinMarker
           key={p.id} id={p.id} lat={p.lat} lng={p.lng} red={p.red} onTap={onTap}
           label={numberOf.has(p.id) ? String(numberOf.get(p.id)) : ''}
-          state={p.done ? 'done' : skipped.has(p.id) || excluded.has(p.id) ? 'skipped' : p.id === nextId ? 'next' : soon.has(p.id) ? 'soon' : 'todo'}
+          picked={p.id === picked} state={p.done ? 'done' : skipped.has(p.id) || excluded.has(p.id) ? 'skipped' : p.id === nextId ? 'next' : soon.has(p.id) ? 'soon' : 'todo'}
         />
       ))}
       {extras.map((p) => (
-        <PinMarker key={p.id} id={p.id} lat={p.lat} lng={p.lng} red={p.red} onTap={onTap} label="" state={p.done ? 'done' : 'extra'} />
+        <PinMarker key={p.id} id={p.id} lat={p.lat} lng={p.lng} red={p.red} onTap={onTap} label="" picked={p.id === picked} state={p.done ? 'done' : 'extra'} />
       ))}
       {car && (
         <AdvancedMarker position={car} zIndex={500}>

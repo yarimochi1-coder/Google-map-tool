@@ -145,6 +145,8 @@ export default function App() {
             onUpdate={updateProperty}
             onAdd={async (at, status, flyerNames) => (await createPin(at, { name: '', status, staff: userName, memo: '', flyerNames })).id}
             onRemove={removeProperty}
+            onUpdateStatus={updateStatus}
+            onIncrementVisit={incrementVisit}
             onClose={() => setView('map')}
           />
         ) : view === 'dashboard' ? (
