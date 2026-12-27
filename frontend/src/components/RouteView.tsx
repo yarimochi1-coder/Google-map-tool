@@ -43,6 +43,7 @@ const SUGGEST_M = 100;           // 組み直すとこれ以上短くなると�
 const SNOOZE_MS = 10 * 60_000;   // 提案を閉じたら、しばらく出さない
 const OVERLAP_PX = 28;  // 画面上でこれより近いピンは重なっているとみなし、選び直せるようにする
 const SAME_HOUSE_M = 8; // 家を足すとき、これより近い所にあるピンは同じ家とみなして知らせる
+const CAR_HINT_M = 500; // 次の家までの道のりがこれを超えるときは、車の移動をすすめる
 
 interface RouteViewProps {
   properties: Property[];
@@ -875,6 +876,9 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
                 </p>
                 {canEdit(next.id) && <button onClick={() => complete(next.id)} disabled={busy} className={`${PAINTED_BUTTON} shrink-0`}>⭐ 塗装済み</button>}
                 </div>
+                {nextIndex > 0 && route.legs[nextIndex].meters > CAR_HINT_M && (
+                  <p className="text-xs font-bold text-blue-700">ここで車を移すと楽です（次まで{formatMeters(route.legs[nextIndex].meters)}）</p>
+                )}
                 <div className="grid grid-cols-[1fr_2fr] gap-2">
                   <button onClick={() => skip(next)} disabled={busy} className={`${big} bg-gray-100 text-gray-600`}>飛ばす</button>
                   <button onClick={() => record(next)} disabled={busy} className={`${big} bg-green-500 text-white`}>✓ 配った</button>
