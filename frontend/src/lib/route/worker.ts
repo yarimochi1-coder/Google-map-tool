@@ -1,6 +1,7 @@
 // 道順の計算は画面と別のスレッドで行う（数百件でも画面が固まらないように）
 import { RoadGraph, type LatLng } from './graph.ts';
 import { planRoute, type Stop } from './plan.ts';
+import { walkGroups, type Group } from './groups.ts';
 import { tileKeysFor } from './tiles.ts';
 
 const BASE = import.meta.env.BASE_URL;
@@ -37,7 +38,10 @@ async function graphFor(points: LatLng[]) {
 
 export type Request =
   | { type: 'plan'; start: LatLng; stops: Stop[]; end: LatLng }
-  | { type: 'lengths'; groups: Stop[][] };
+  | { type: 'summary'; points: Stop[] };
+
+/** まとまり分けと、まとまりごとの歩く距離（離れた家は 0） */
+export interface Summary { groups: Group[]; meters: number[] }
 
 self.onmessage = async (e: MessageEvent<Request & { seq: number }>) => {
   const m = e.data;
@@ -46,13 +50,15 @@ self.onmessage = async (e: MessageEvent<Request & { seq: number }>) => {
       const { g, ok } = await graphFor([m.start, m.end, ...m.stops]);
       self.postMessage({ seq: m.seq, result: { ...planRoute(g, m.start, m.stops, m.end), roadsOk: ok } });
     } else {
-      const result: number[] = [];
-      for (const stops of m.groups) {
-        const { g } = await graphFor(stops);
+      const { g } = await graphFor(m.points);
+      const groups = walkGroups(g, m.points);
+      const meters = groups.map((group) => {
+        if (group.far) return 0;
         // 駐車位置はまだ分からないので、まとまりの中の1軒から回る長さを目安にする
-        result.push(planRoute(g, stops[0], stops.slice(1)).meters);
-      }
-      self.postMessage({ seq: m.seq, result });
+        const stops = group.members.map((i) => m.points[i]);
+        return planRoute(g, stops[0], stops.slice(1)).meters;
+      });
+      self.postMessage({ seq: m.seq, result: { groups, meters } satisfies Summary });
     }
   } catch (err) {
     self.postMessage({ seq: m.seq, error: err instanceof Error ? err.message : String(err) });

@@ -195,6 +195,78 @@ export class RoadGraph {
     return found;
   }
 
+  /**
+   * 道のりで max(m) 以内に行き来できる家どうしのつながり。全部の組ではなく、となり合う組だけを返す
+   * （つながり方と最短のたどり方は、全部の組を調べた場合と同じになる）。[家, 家, 道のり]
+   */
+  links(points: LatLng[], max: number): [number, number, number][] {
+    const snaps = points.map((p) => this.snap(p));
+    const out: [number, number, number][] = [];
+    const extra = (i: number) => Math.max(0, snaps[i].off - DOOR_M);
+    const bySeg = new Map<number, number[]>();
+    snaps.forEach((s, i) => { if (s.seg >= 0) { const l = bySeg.get(s.seg); if (l) l.push(i); else bySeg.set(s.seg, [i]); } });
+    const gen = ++this.gen, { dist, mark, heap } = this;
+    const owner = new Map<number, number>();
+    heap.clear();
+    const relax = (u: number, d: number, from: number) => {
+      if (d > max || (mark[u] === gen && d >= dist[u])) return;
+      mark[u] = gen; dist[u] = d; owner.set(u, from); heap.push(d, u);
+    };
+    for (const [e, list] of bySeg) {
+      list.sort((a, b) => snaps[a].t - snaps[b].t || a - b);
+      for (let k = 1; k < list.length; k++) {
+        const i = list[k - 1], j = list[k];
+        const d = (snaps[j].t - snaps[i].t) * this.segLen[e] + extra(i) + extra(j);
+        if (d <= max) out.push([i, j, d]);
+      }
+      const first = list[0], last = list[list.length - 1];
+      relax(this.segA[e], snaps[first].t * this.segLen[e] + extra(first), first);
+      relax(this.segB[e], (1 - snaps[last].t) * this.segLen[e] + extra(last), last);
+    }
+    while (heap.size) {
+      const [key, u] = heap.pop();
+      if (key > dist[u]) continue;
+      for (const e of this.adj[u]) {
+        if (bySeg.has(e)) continue; // 家のある区間の中は、上と下の meet で扱う
+        relax(this.segA[e] === u ? this.segB[e] : this.segA[e], key + this.segLen[e], owner.get(u)!);
+      }
+    }
+    const reached = (u: number) => mark[u] === gen;
+    const meet = (i: number, j: number, d: number) => { if (i !== j && d <= max) out.push([i, j, d]); };
+    for (let e = 0; e < this.segA.length; e++) {
+      const a = this.segA[e], b = this.segB[e], list = bySeg.get(e);
+      if (list) {
+        const first = list[0], last = list[list.length - 1];
+        if (reached(a)) meet(owner.get(a)!, first, dist[a] + snaps[first].t * this.segLen[e] + extra(first));
+        if (reached(b)) meet(owner.get(b)!, last, dist[b] + (1 - snaps[last].t) * this.segLen[e] + extra(last));
+      } else if (reached(a) && reached(b)) meet(owner.get(a)!, owner.get(b)!, dist[a] + this.segLen[e] + dist[b]);
+    }
+    // 家のある区間どうしが直接つながる所は、区間の端の節点を通して拾う
+    const atNode = new Map<number, [number, number][]>();
+    for (const [e, list] of bySeg) {
+      const first = list[0], last = list[list.length - 1];
+      for (const [u, i, d] of [[this.segA[e], first, snaps[first].t * this.segLen[e] + extra(first)],
+        [this.segB[e], last, (1 - snaps[last].t) * this.segLen[e] + extra(last)]]) {
+        const l = atNode.get(u); if (l) l.push([i, d]); else atNode.set(u, [[i, d]]);
+      }
+    }
+    for (const l of atNode.values()) {
+      l.sort((x, y) => x[1] - y[1] || x[0] - y[0]);
+      for (let k = 1; k < l.length; k++) meet(l[0][0], l[k][0], l[0][1] + l[k][1]);
+    }
+    // すぐ近くの家は、道が遠回りでも路地を抜けられるとみなす。道の無い所の家は直線でつなぐ
+    const order = points.map((_, i) => i).sort((a, b) => points[a].lat - points[b].lat);
+    const reach = Math.max(SHORTCUT_M, max / SHORTCUT_DETOUR) / M_LAT;
+    for (let x = 0; x < order.length; x++) for (let y = x + 1; y < order.length; y++) {
+      const i = order[x], j = order[y];
+      if (points[j].lat - points[i].lat > reach) break;
+      const d = metersBetween(points[i], points[j]);
+      const offRoad = snaps[i].seg < 0 || snaps[j].seg < 0;
+      if (d <= SHORTCUT_M || (offRoad && d * SHORTCUT_DETOUR <= max)) meet(i, j, d * SHORTCUT_DETOUR);
+    }
+    return out;
+  }
+
   /** a から b まで道に沿った線。道が無ければ直線 */
   path(a: Snap, b: Snap): { meters: number; line: LatLng[] } {
     const straight = () => ({ meters: metersBetween(a.p, b.p), line: [a.p, b.p] });

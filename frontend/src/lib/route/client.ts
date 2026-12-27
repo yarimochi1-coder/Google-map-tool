@@ -1,4 +1,4 @@
-import type { Request } from './worker';
+import type { Request, Summary } from './worker';
 import type { Route, Stop } from './plan';
 import type { LatLng } from './graph';
 
@@ -30,4 +30,4 @@ function call<T>(req: Request): Promise<T> {
 
 export const requestRoute = (start: LatLng, stops: Stop[], end: LatLng) =>
   call<Route & { roadsOk: boolean }>({ type: 'plan', start, stops, end });
-export const requestLengths = (groups: Stop[][]) => call<number[]>({ type: 'lengths', groups });
+export const requestSummary = (points: Stop[]) => call<Summary>({ type: 'summary', points });

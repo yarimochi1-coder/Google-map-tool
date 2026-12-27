@@ -48,14 +48,14 @@ export function orderStops(graph: RoadGraph, points: LatLng[], fixedEnd = false)
   }
   if (fixedEnd) t.push(n - 1);
 
-  // 並びの改善（2-opt と、1〜3軒をまとめて移す）
+  // 並びの改善（2-opt と、1〜3軒をまとめて移す）。仕上げに、長い移動どうしを組み替える
   const pos = new Int32Array(n);
   const reindex = () => { for (let i = 0; i < n; i++) pos[t[i]] = i; };
   reindex();
   const reverse = (i: number, j: number) => {
     while (i < j) { const a = t[i], b = t[j]; t[i] = b; pos[b] = i++; t[j] = a; pos[a] = j--; }
   };
-  for (let pass = 0; pass < 40; pass++) {
+  const local = () => { for (let pass = 0; pass < 40; pass++) {
     let improved = false;
     for (let a = 0; a < n; a++) {
       for (const c of cand[a]) {
@@ -96,6 +96,49 @@ export function orderStops(graph: RoadGraph, points: LatLng[], fixedEnd = false)
       }
     }
     if (!improved) break;
+  } };
+  local();
+
+  // まとまりが広いと、離れた所への長い移動がむだに行き来することがある。
+  // 長い移動を3か所切って、間の2つの道のりを入れ替えたり逆向きにしたりして短くなれば採用する
+  const LONG = 150, MAX_LONG = 40;
+  for (let round = 0; round < 60; round++) {
+    const cuts = t.map((_, i) => ({ i, m: d(t[i], t[(i + 1) % n]) }))
+      .filter((e) => e.m > LONG).sort((a, b) => b.m - a.m).slice(0, MAX_LONG)
+      .map((e) => e.i).sort((a, b) => a - b);
+    let best = -1, apply: number[] | null = null;
+    for (let x = 0; x < cuts.length; x++) for (let y = x + 1; y < cuts.length; y++) {
+      const i = cuts[x], j = cuts[y];
+      const a = t[i], b = t[i + 1], c = t[j], e = t[(j + 1) % n];
+      if (b === undefined) continue;
+      // 2か所: 間を逆向きにする
+      const two = d(a, b) + d(c, e) - d(a, c) - d(b, e);
+      if (two > best + 0.5) { best = two; apply = [...t.slice(0, i + 1), ...t.slice(i + 1, j + 1).reverse(), ...t.slice(j + 1)]; }
+      for (let z = y + 1; z < cuts.length; z++) {
+        const k = cuts[z], f = t[k], g = t[(k + 1) % n];
+        const h = t[j + 1];
+        if (h === undefined) continue;
+        const before = d(a, b) + d(c, h) + d(f, g);
+        // [b..c] と [h..f] を入れ替える（それぞれ向きを変えてもよい）
+        for (let mode = 0; mode < 7; mode++) {
+          const s1: [number, number] = mode & 1 ? [c, b] : [b, c];
+          const s2: [number, number] = mode & 2 ? [f, h] : [h, f];
+          const [p, q] = mode < 4 ? [s2, s1] : [s1, s2];
+          const gain = before - d(a, p[0]) - d(p[1], q[0]) - d(q[1], g);
+          if (gain > best + 0.5) {
+            best = gain;
+            const one = t.slice(i + 1, j + 1), other = t.slice(j + 1, k + 1);
+            if (mode & 1) one.reverse();
+            if (mode & 2) other.reverse();
+            apply = [...t.slice(0, i + 1), ...(mode < 4 ? [...other, ...one] : [...one, ...other]), ...t.slice(k + 1)];
+          }
+        }
+      }
+    }
+    if (best <= 1 || !apply) break;
+    t.splice(0, n, ...apply);
+    reindex();
+    local();
   }
   // 0番が先頭に来るように回す（固定の終わりがあるときは、それが最後に来る向きにする）
   t.push(...t.splice(0, t.indexOf(0)));

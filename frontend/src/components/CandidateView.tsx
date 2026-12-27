@@ -3,8 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Map, AdvancedMarker } from '@vis.gl/react-google-maps';
 import type { Property } from '../types';
 import type { LatLng } from '../lib/route/graph';
-import { walkGroups } from '../lib/route/groups';
-import { requestLengths } from '../lib/route/client';
+import { requestSummary } from '../lib/route/client';
 import { estimate, formatMinutes, formatMeters, type FlyerPlan } from '../lib/route/state';
 import {
   cachedCandidates, fetchCandidates, prepare, distanceFrom, computedLabel, daysAgo, todayText,
@@ -52,8 +51,7 @@ export function CandidateView({ properties, userName, userPosition, current, onC
     let alive = true;
     (async () => {
       for (const c of list) {
-        const groups = walkGroups(c.pins).filter((g) => !g.far).map((g) => g.members.map((i) => c.pins[i]));
-        const meters = groups.length ? (await requestLengths(groups)).reduce((s, m) => s + m, 0) : 0;
+        const meters = c.pins.length ? (await requestSummary(c.pins)).meters.reduce((s, m) => s + m, 0) : 0;
         if (!alive) return;
         setLengths((l) => ({ ...l, [`${c.key}:${c.pins.length}`]: meters }));
       }

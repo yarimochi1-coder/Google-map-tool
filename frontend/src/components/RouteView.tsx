@@ -5,8 +5,8 @@ import type { Property } from '../types';
 import { parseFlyers, serializeFlyers, isDistributedSince, isDistributedToday } from '../lib/flyerUtils';
 import { getActiveFlyers } from './Settings';
 import { metersBetween, type LatLng } from '../lib/route/graph';
-import { walkGroups, centerOf, driveOrder } from '../lib/route/groups';
-import { requestRoute, requestLengths } from '../lib/route/client';
+import { centerOf, driveOrder } from '../lib/route/groups';
+import { requestRoute, requestSummary } from '../lib/route/client';
 import {
   fetchPlan, cachedPlan, choosePlan, loadState, saveState, estimate, formatMinutes, formatMeters,
   type FlyerPlan, type Saved,
@@ -137,7 +137,7 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
   const [loading, setLoading] = useState(true);
   const [offline, setOffline] = useState(false);
   const [saved, setSaved] = useState<Saved>(() => loadState(cachedPlan(userName)?.id ?? ''));
-  const [lengths, setLengths] = useState<{ shape: string; byKey: Record<string, number> }>({ shape: '', byKey: {} });
+  const [summary, setSummary] = useState<{ shape: string; groups: { key: string; far: boolean; members: { id: string }[]; center: LatLng; meters: number }[] }>({ shape: '', groups: [] });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [tapped, setTapped] = useState<string | null>(null);
@@ -174,13 +174,27 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
 
   // まとまりは位置だけで決まる（配った・配っていないでは変わらない）
   const shape = pins.map((p) => `${p.id},${p.lat},${p.lng}`).sort().join('|');
-  const membership = useMemo(() => {
-    const sorted = shape ? shape.split('|').map((s) => { const [id, lat, lng] = s.split(','); return { id, lat: Number(lat), lng: Number(lng) }; }) : [];
-    return walkGroups(sorted).map((g) => {
-      const members = g.members.map((i) => sorted[i]);
-      return { key: g.far ? 'far' : members.map((p) => p.id).sort()[0], far: g.far, members, center: centerOf(members) };
-    });
+  // 道のりの計算が要るので、別のスレッドで分ける。分け終わるまでは一覧を出さない
+  useEffect(() => {
+    let alive = true;
+    if (!shape) return;
+    const sorted = shape.split('|').map((v) => { const [id, lat, lng] = v.split(','); return { id, lat: Number(lat), lng: Number(lng) }; });
+    requestSummary(sorted)
+      .then((r) => {
+        if (!alive) return;
+        setSummary({
+          shape,
+          groups: r.groups.map((g, i) => {
+            const members = g.members.map((k) => sorted[k]);
+            return { key: g.far ? 'far' : members.map((p) => p.id).sort()[0], far: g.far, members, center: centerOf(members), meters: r.meters[i] };
+          }),
+        });
+      })
+      .catch((e) => { if (alive) setError(e instanceof Error ? e.message : 'まとまりを作れませんでした'); });
+    return () => { alive = false; };
   }, [shape]);
+  const membership = useMemo(() => (summary.shape === shape ? summary.groups : []), [summary, shape]);
+  const grouping = shape !== '' && summary.shape !== shape;
 
   const groups: GroupView[] = useMemo(() => {
     const byId = new globalThis.Map(pins.map((p) => [p.id, p]));
@@ -198,18 +212,11 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
     setSaved({ ...saved, driveKeys: [...keys, 'far'] });
   }
 
-  useEffect(() => {
-    let alive = true;
-    const target = membership.filter((g) => !g.far);
-    if (!target.length) return;
-    requestLengths(target.map((g) => g.members))
-      .then((r) => { if (alive) setLengths({ shape, byKey: Object.fromEntries(target.map((g, i) => [g.key, r[i]])) }); })
-      .catch(() => {});
-    return () => { alive = false; };
-  }, [membership, shape]);
-  const lengthOf = (key: string) => (lengths.shape === shape ? lengths.byKey[key] : undefined);
+  const lengthOf = (key: string) => membership.find((g) => g.key === key)?.meters;
+  // まとまりが1つだけなら、一覧を挟まずに地図へ進む
+  const single = groups.length === 1;
 
-  const group = showList ? null : groups.find((g) => g.key === saved.groupKey) ?? null;
+  const group = showList ? null : single ? groups[0] : groups.find((g) => g.key === saved.groupKey) ?? null;
   const skipped = new Set(saved.skipped);
   const byId = new globalThis.Map((group?.pins ?? []).map((p) => [p.id, p]));
   const route = saved.route;
@@ -400,6 +407,7 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
             </div>
           )}
           <button onClick={() => setChoosing(true)} className="w-full min-h-12 rounded-xl font-bold text-sm bg-white text-blue-600 shadow-sm active:bg-gray-100">別の候補を見る</button>
+          {grouping && <p className="text-center text-sm font-bold text-blue-500 py-4">まとまりを作っています…</p>}
           {groups.map((g, i) => {
             const rest = g.pins.filter((p) => !p.done).length;
             const len = lengthOf(g.key);
@@ -432,9 +440,9 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
   return (
     <div className="absolute inset-0 flex flex-col">
       {header(
-        group.far ? '離れた家' : `まとまり${number}`,
+        group.far ? '離れた家' : single ? plan?.title ?? '今日の配布' : `まとまり${number}`,
         `残り${remaining.length}件${next ? `・${formatMeters(remainingMeters)}・${formatMinutes(time.minutes)}` : ''}`,
-        closeGroup,
+        single ? onClose : closeGroup,
       )}
       <div className="flex-1 relative min-h-0">
         <Map
@@ -498,6 +506,7 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
             <button onClick={park} disabled={busy || !remaining.length} className={`${big} w-full bg-blue-500 text-white`}>
               🚗 ここに車を停めた
             </button>
+            {single && <button onClick={() => setChoosing(true)} className={`${small} w-full`}>別の候補を見る</button>}
           </>
         ) : (
           <>
@@ -532,6 +541,7 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
                 {goingBack ? <>道順に<br />戻る</> : <>車に<br />戻る</>}
               </button>
             </div>
+            {single && <button onClick={() => setChoosing(true)} className={`${small} w-full`}>別の候補を見る</button>}
             {(undo || skippedHere.length > 0) && (
               <div className="flex gap-2">
                 {undo && <button className={`${small} flex-1`} onClick={() => { undo.run(); setUndo(null); }}>↩ {undo.label}</button>}
