@@ -4,7 +4,7 @@ import { parseFlyers, latestDistributionDay } from '../flyerUtils';
 import type { Property } from '../../types';
 import { metersBetween, type LatLng } from './graph';
 import { centerOf } from './groups';
-import { RED_DAYS, redRank } from './red';
+import { RED_DAYS } from './red';
 
 export interface Candidate { key: string; title: string; ids: string[]; ng: number; walk_km: number }
 export interface Pick { user: string; date: string; title: string; ids: string[] }
@@ -91,9 +91,8 @@ export function prepare(data: CandidateData, properties: Property[], userName: s
       others: others.filter((o) => overlap(ids, o.ids) >= SAME_AREA).map((o) => o.user),
     });
   }
-  // 順番は朝の計算のまま。ほとんど配り終えた候補を下げ、黄色が大半の候補は赤が大半の候補より下げる
-  const yellow = (c: PreparedCandidate) => Number(redRank(c.pins.filter((p) => !p.doneToday)) > 0);
-  return list.sort((a, b) => Number(a.nearlyDone) - Number(b.nearlyDone) || yellow(a) - yellow(b));
+  // 順番は朝の計算のまま（赤の量と時間は台本が決める）。ほとんど配り終えた候補だけ下げる
+  return list.sort((a, b) => Number(a.nearlyDone) - Number(b.nearlyDone));
 }
 
 /** 町の名前の前にある市の名前（「八尾市｜〇〇」の形）。平野区・八尾市は先に配る所 */
