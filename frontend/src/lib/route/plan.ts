@@ -8,6 +8,7 @@ export interface Route { ids: string[]; legs: Leg[]; meters: number; roads?: num
 
 const PART_WALK_M = 500; // 歩いてこの距離を超えて離れた固まりは、片側を回り終えてから移る
 const PART_MIN = 20;     // これより小さい固まりは、近い固まりと一緒に回る
+const PASSING_M = 30;    // 赤い家からこの距離以内の黄色は、通りがかりに配る（同じ道を2回歩かない）
 
 const middle = (v: LatLng[]) => ({ lat: v.reduce((s, p) => s + p.lat, 0) / v.length, lng: v.reduce((s, p) => s + p.lng, 0) / v.length });
 
@@ -30,15 +31,18 @@ function partsOf(graph: RoadGraph, stops: Stop[]): number[] {
 
 /**
  * start=今いる所、end=最後に戻る所（車）。legs[i] は i番目の家へ向かう道、最後の1本は車へ戻る道。
- * 赤い家を全部回ってから黄色へ進む（車へ戻る道が延びてもよい）。離れた固まりは、片側を回り終えてから移る。
+ * 赤い家を回ってから黄色へ進む。赤のすぐ隣の黄色は、赤を回るときに通りがかりに配る。
+ * 離れた固まりは、片側を回り終えてから移る。
  */
 export function planRoute(graph: RoadGraph, start: LatLng, stops: Stop[], end: LatLng = start): Route {
   const parts = stops.length ? partsOf(graph, stops) : [];
+  const reds = stops.filter((p) => p.red === true);
+  const early = stops.map((p) => p.red === true || reds.some((q) => metersBetween(p, q) <= PASSING_M));
   const segments: Stop[][] = [];
   let at = start;
   for (const red of [true, false]) {
     const byPart = new Map<number, Stop[]>();
-    stops.forEach((p, i) => { if ((p.red === true) === red) byPart.set(parts[i], [...(byPart.get(parts[i]) ?? []), p]); });
+    stops.forEach((p, i) => { if (early[i] === red) byPart.set(parts[i], [...(byPart.get(parts[i]) ?? []), p]); });
     const left = [...byPart.values()];
     while (left.length) {
       // 近い固まりから
