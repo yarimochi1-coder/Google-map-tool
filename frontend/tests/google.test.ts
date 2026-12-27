@@ -1,6 +1,6 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { googleLegs, resetPause, PER_REQUEST, DAY_LIMIT, type Store } from '../src/lib/route/google.ts';
+import { googleLegs, followsBlocked, resetPause, PER_REQUEST, DAY_LIMIT, type Store } from '../src/lib/route/google.ts';
 import type { LatLng } from '../src/lib/route/graph.ts';
 
 const memory = (): Store => { const m = new Map<string, string>(); return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => { m.set(k, v); } }; };
@@ -33,4 +33,17 @@ test('失敗と上限では、端末の道の線のまま', async () => {
   const limited = await googleLegs(points, own, compute, store, now);
   assert.equal(limited.problem, 'limit');
   assert.equal(sent.length, 0);
+});
+
+test('通れない道に沿う Google の線は使わず、横切るだけなら使う', async () => {
+  const blocked = [3460000, 13555000, 3460100, 13555000]; // 南北に約110m
+  const at = (lat: number, lng: number) => ({ lat, lng });
+  assert.equal(followsBlocked([at(34.6002, 135.55003), at(34.6008, 135.55003)], [blocked]), true);
+  assert.equal(followsBlocked([at(34.6005, 135.5495), at(34.6005, 135.5505)], [blocked]), false);
+  assert.equal(followsBlocked([at(34.6002, 135.5503), at(34.6008, 135.5503)], [blocked]), false); // 約27m東の道
+  const store = memory();
+  store.setItem('paint-map-blocked', JSON.stringify([{ line: blocked }]));
+  const two = [at(34.6, 135.55), at(34.601, 135.55)], mine = [{ meters: 500, line: two }];
+  const r = await googleLegs(two, mine, compute, store);
+  assert.deepEqual(r.legs, mine);
 });

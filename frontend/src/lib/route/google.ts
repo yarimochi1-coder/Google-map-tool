@@ -13,6 +13,9 @@ const PAUSE_MS = 10 * 60_000;    // 失敗したら、しばらく聞かない
 const MAX_KEPT = 4000;           // 控える区間の数の上限
 const CACHE_KEY = 'paint-map-google-legs';
 const COUNT_KEY = 'paint-map-google-count';
+const BLOCKED_KEY = 'paint-map-blocked'; // 現場で「通れない」と付けた道の控え（blocked.ts）
+const ON_M = 8;          // この距離以内で向きも同じ（35度まで）なら、その道を通っているとみなす
+const ON_LENGTH_M = 15;  // その長さがこれ以上（短い道はその6割以上）なら、通れない道を通る線とする
 
 /** 順に並んだ地点の、区間ごとの線を返す */
 export type Compute = (points: LatLng[]) => Promise<LatLng[][]>;
@@ -36,6 +39,34 @@ function count(store: Store, now: Date): boolean {
   if (today >= DAY_LIMIT || total >= MONTH_LIMIT) return false;
   write(store, COUNT_KEY, { day, month, today: today + 1, total: total + 1 });
   return true;
+}
+
+/** line が、通れない道（[緯度, 経度, ...] を10万倍した整数）に沿って通るか。横切るだけは数えない */
+export function followsBlocked(line: LatLng[], blocked: number[][]): boolean {
+  return blocked.some((b) => {
+    const road: LatLng[] = [];
+    for (let i = 0; i + 1 < b.length; i += 2) road.push({ lat: b[i] / 1e5, lng: b[i + 1] / 1e5 });
+    if (road.length < 2) return false;
+    const xy = (p: LatLng) => ({ x: (p.lng - road[0].lng) * 91600, y: (p.lat - road[0].lat) * 110950 });
+    const r = road.map(xy);
+    const need = Math.min(ON_LENGTH_M, length(road) * 0.6);
+    let on = 0;
+    for (let i = 1; i < line.length; i++) {
+      const a = xy(line[i - 1]), c = xy(line[i]), len = Math.hypot(c.x - a.x, c.y - a.y);
+      const steps = Math.ceil(len / 3);
+      for (let k = 0; k < steps; k++) {
+        const t = (k + 0.5) / steps, px = a.x + (c.x - a.x) * t, py = a.y + (c.y - a.y) * t;
+        const near = r.slice(1).some((q, j) => {
+          const vx = q.x - r[j].x, vy = q.y - r[j].y, L = vx * vx + vy * vy || 1;
+          const s = Math.max(0, Math.min(1, ((px - r[j].x) * vx + (py - r[j].y) * vy) / L));
+          return Math.hypot(px - r[j].x - s * vx, py - r[j].y - s * vy) <= ON_M
+            && Math.abs((c.x - a.x) * vx + (c.y - a.y) * vy) / (len * Math.sqrt(L)) >= 0.82;
+        });
+        if (near) on += len / steps;
+      }
+    }
+    return on >= need;
+  });
 }
 
 let pausedUntil = 0;
@@ -73,6 +104,7 @@ export async function googleLegs(points: LatLng[], legs: Leg[], compute: Compute
   const names = Object.keys(kept);
   if (names.length > MAX_KEPT) names.sort((a, b) => kept[a].at - kept[b].at).slice(0, names.length - MAX_KEPT).forEach((k) => delete kept[k]);
   write(store, CACHE_KEY, kept);
+  const blocked = read<{ line: number[] }[]>(store, BLOCKED_KEY, []).map((r) => r.line);
   return {
     problem,
     legs: legs.map((leg, i) => {
@@ -80,6 +112,8 @@ export async function googleLegs(points: LatLng[], legs: Leg[], compute: Compute
       if (!found) return leg;
       const road: LatLng[] = [];
       for (let k = 0; k < found.line.length; k += 2) road.push({ lat: found.line[k] / 1e6, lng: found.line[k + 1] / 1e6 });
+      // 通れない道を通る区間は、端末の道（通れない道を外してある）のままにする
+      if (followsBlocked(road, blocked)) return leg;
       // 道から家の前までの短い線を両端に足す
       return { line: [points[i], ...road, points[i + 1]], meters: length(road) };
     }),
