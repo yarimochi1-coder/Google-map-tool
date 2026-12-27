@@ -15,10 +15,11 @@ import { useLayerPins } from './hooks/useLayerPins';
 import { LayerPinDetail } from './components/LayerPinDetail';
 import { NameInputModal } from './components/NameInputModal';
 import { Settings } from './components/Settings';
+import { RouteView } from './components/RouteView';
 import { serializeFlyers } from './lib/flyerUtils';
 import { filterByStaff } from './lib/permissions';
 
-type View = 'map' | 'dashboard' | 'analytics' | 'plan' | 'settings';
+type View = 'map' | 'dashboard' | 'analytics' | 'plan' | 'settings' | 'route';
 
 export default function App() {
   const [view, setView] = useState<View>('map');
@@ -125,6 +126,15 @@ export default function App() {
             onAddLayerPin={handleAddLayerPin}
             onSelectLayerPin={setSelectedLayerPin}
           />
+        ) : view === 'route' ? (
+          // 配布リストのピンは、担当者の絞り込みに関係なく位置と番号だけを出す
+          <RouteView
+            properties={properties}
+            ownProperties={visibleProperties}
+            userPosition={userPosition}
+            onUpdate={updateProperty}
+            onClose={() => setView('map')}
+          />
         ) : view === 'dashboard' ? (
           <Dashboard
             properties={properties}
@@ -149,6 +159,14 @@ export default function App() {
             onChangeUserName={setUserName}
             onClose={() => setView('map')}
           />
+        )}
+        {view === 'map' && (
+          <button
+            onClick={() => { setSelectedProperty(null); setSelectedLayerPin(null); setView('route'); }}
+            className="absolute bottom-6 left-3 z-40 h-12 px-4 bg-blue-500 text-white rounded-full shadow-lg text-sm font-bold active:scale-95"
+          >
+            🚶 今日の配布
+          </button>
         )}
       </div>
 
@@ -198,7 +216,7 @@ export default function App() {
       )}
 
       {/* Bottom navigation - always visible */}
-      {!currentSelected && !newPinLocation && !showImport && !selectedLayerPin && (
+      {view !== 'route' && !currentSelected && !newPinLocation && !showImport && !selectedLayerPin && (
         <div className="bg-white border-t border-gray-200 flex safe-bottom z-50 relative">
           <button
             onClick={() => setView('map')}

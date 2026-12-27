@@ -26,6 +26,7 @@ function doGet(e) {
       case 'layer_pins': return jsonResponse({ success: true, data: getLayerPins() });
       case 'inquiries': return jsonResponse({ success: true, data: getInquiries() });
       case 'deleted_ids': return jsonResponse({ success: true, data: getDeletedIds() });
+      case 'flyer_plan': return jsonResponse({ success: true, data: getFlyerPlan() });
       default: return jsonResponse({ success: false, error: 'Unknown action: ' + action });
     }
   } catch (err) { return jsonResponse({ success: false, error: err.message }); }
@@ -57,6 +58,7 @@ function doPost(e) {
         case 'update_layer_pin': return jsonResponse({ success: true, data: updateLayerPin(body.data) });
         case 'add_inquiry': return jsonResponse({ success: true, data: addInquiry(body.data) });
         case 'delete_inquiry': deleteInquiry(body.data.id || body.id); return jsonResponse({ success: true });
+        case 'save_flyer_plan': return jsonResponse({ success: true, data: saveFlyerPlan(body.data) });
         default: return jsonResponse({ success: false, error: 'Unknown action: ' + action });
       }
     } finally { lock.releaseLock(); }
@@ -625,6 +627,31 @@ function getAnalytics() {
 
 function getDashboard(dateStr) {
   return { date: dateStr, totalPins: 0 };
+}
+
+// 今日の配布リスト（道順の画面が読む）。1回の保存を1行で足し、いちばん下の行を使う。持つのはピンのIDだけ
+var PLAN_SHEET_NAME = 'flyer_plan';
+var PLAN_HEADERS = ['id','date','title','pin_ids','created_at'];
+var PLAN_MAX_PINS = 1300; // 1つのセルに入る長さの上限（5万字）より少なく
+
+function getFlyerPlan() {
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(PLAN_SHEET_NAME);
+  if (!sheet || sheet.getLastRow() <= 1) return null; // 読むだけのときはシートを作らない
+  var row = sheet.getRange(sheet.getLastRow(), 1, 1, PLAN_HEADERS.length).getValues()[0];
+  var date = row[1] instanceof Date ? Utilities.formatDate(row[1], Session.getScriptTimeZone(), 'yyyy-MM-dd') : String(row[1]);
+  return { id: String(row[0]), date: date, title: String(row[2]), ids: String(row[3]).split(',').filter(String) };
+}
+
+function saveFlyerPlan(data) {
+  var ids = (data && data.ids) || [];
+  if (!ids.length || ids.length > PLAN_MAX_PINS) throw new Error('ids must be 1-' + PLAN_MAX_PINS);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(data.date))) throw new Error('date must be yyyy-MM-dd');
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName(PLAN_SHEET_NAME);
+  if (!sheet) { sheet = ss.insertSheet(PLAN_SHEET_NAME); sheet.getRange(1, 1, 1, PLAN_HEADERS.length).setValues([PLAN_HEADERS]); }
+  var id = Utilities.getUuid();
+  sheet.appendRow([id, data.date, String(data.title || '').slice(0, 100), ids.join(','), new Date().toISOString()]);
+  return { id: id, count: ids.length };
 }
 
 function jsonResponse(obj) {

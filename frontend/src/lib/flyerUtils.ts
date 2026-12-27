@@ -72,3 +72,15 @@ export function isDistributedToday(entries: FlyerEntry[], name: string, now: Dat
   const today = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`;
   return entries.some((e) => e.name === name && dayKey(e.date) === today);
 }
+
+// ymd（"2026-12-27"）の日以降に配った記録があるか
+export function isDistributedSince(entries: FlyerEntry[], ymd: string): boolean {
+  const num = (s: string) => {
+    const [y, m, d] = s.split('-').map(Number);
+    return y * 10000 + m * 100 + d;
+  };
+  return entries.some((e) => {
+    const k = dayKey(e.date);
+    return k !== '' && num(k) >= num(ymd);
+  });
+}
