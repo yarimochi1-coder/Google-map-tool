@@ -15,6 +15,7 @@ export interface Saved {
   driveKeys: string[]; // 車で回る順
   excluded?: string[]; // 今日は行かないと決めた家（飛ばした家は後で回る。こちらは回らない）
   last?: LatLng;       // 最後に配った家の場所（位置が取れないときの出発点）
+  removed?: string[];  // この画面から削除した家（「まだ無いピン」に数えない）
 }
 
 const PLAN_KEY = 'paint-map-flyer-plan';
