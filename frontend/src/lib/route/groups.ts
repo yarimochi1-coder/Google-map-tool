@@ -5,9 +5,10 @@ import { metersBetween, type LatLng, type RoadGraph } from './graph.ts';
 export const LINK_WALK_M = 500; // いちばん近い家どうしが歩いてこの距離以内なら、ひとまとまり
 export const MIN_GROUP = 200;
 export const MAX_GROUP = 300;   // これを超えるまとまりは、200〜300件ずつに分ける
-export const FAR = 5;           // これより少ないまとまりは「離れた家」にまとめる（車で回る）
+export const FAR = 5;           // これより少ないまとまりは「離れた家」にまとめる
+export const MIN_STOP = 50;     // これより少ない所は車を停める所にせず「配り漏れ」（次に回す）。flyer_area.py と同じ
 
-export interface Group { members: number[]; far: boolean }
+export interface Group { members: number[]; far: boolean; small: boolean } // small=配り漏れ
 type Link = [number, number, number];
 
 /** つながった家の集まりに分け、300件を超える集まりは、端から歩ける範囲ずつ切り出す */
@@ -81,8 +82,11 @@ export function splitGroups(points: LatLng[], links: Link[]): number[][] {
 export function walkGroups(graph: RoadGraph, points: LatLng[]): Group[] {
   const all = splitGroups(points, graph.links(points, LINK_WALK_M));
   const far = all.filter((g) => g.length < FAR).flat();
-  const groups: Group[] = all.filter((g) => g.length >= FAR).sort((a, b) => b.length - a.length).map((members) => ({ members, far: false }));
-  if (far.length) groups.push({ members: far, far: true });
+  const groups: Group[] = all.filter((g) => g.length >= FAR).sort((a, b) => b.length - a.length)
+    .map((members) => ({ members, far: false, small: members.length < MIN_STOP }));
+  if (far.length) groups.push({ members: far, far: true, small: true });
+  // 全部が少ないリスト（試しに数十件だけ選んだ時など）は、そのまま回る
+  if (groups.every((g) => g.small)) return groups.map((g) => ({ ...g, small: false }));
   return groups;
 }
 
