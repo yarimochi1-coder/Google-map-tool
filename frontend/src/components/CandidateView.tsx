@@ -35,7 +35,7 @@ export function CandidateView({ properties, userName, userPosition, current, onC
   const [loading, setLoading] = useState(true);
   const [offline, setOffline] = useState(false);
   const [previewKey, setPreviewKey] = useState<string | null>(null);
-  const [lengths, setLengths] = useState<Record<string, { meters: number; stops: number }>>({});
+  const [lengths, setLengths] = useState<Record<string, { meters: number; stops: number; skipped: number }>>({});
 
   const apply = useCallback((r: { data: CandidateData | null; offline: boolean }) => {
     setData(r.data); setOffline(r.offline); setLoading(false);
@@ -54,7 +54,9 @@ export function CandidateView({ properties, userName, userPosition, current, onC
         const r = c.pins.length ? await requestSummary(c.pins) : { groups: [], meters: [] };
         if (!alive) return;
         const meters = r.meters.reduce((s, m) => s + m, 0);
-        setLengths((l) => ({ ...l, [`${c.key}:${c.pins.length}`]: { meters, stops: r.groups.filter((g) => !g.far).length } }));
+        // 配り漏れ（少ない所）の、まだ配る家の数
+        const skipped = r.groups.filter((g) => g.small).reduce((s, g) => s + g.members.filter((i) => !c.pins[i].doneToday).length, 0);
+        setLengths((l) => ({ ...l, [`${c.key}:${c.pins.length}`]: { meters, stops: r.groups.filter((g) => !g.small).length, skipped } }));
       }
     })().catch(() => { /* 道路が読めないときは、朝の目安を出す */ });
     return () => { alive = false; };
@@ -63,8 +65,10 @@ export function CandidateView({ properties, userName, userPosition, current, onC
   const walkText = (c: PreparedCandidate) => {
     const known = lengths[`${c.key}:${c.pins.length}`];
     const meters = known?.meters ?? c.walk_km * 1000 * (c.pickIds.length / Math.max(1, c.ids.length));
-    return `歩き約${formatMeters(meters)}・${formatMinutes(estimate(c.left, meters).minutes)}`;
+    return `歩き約${formatMeters(meters)}・${formatMinutes(estimate(countOf(c), meters).minutes)}`;
   };
+  const skippedOf = (c: PreparedCandidate) => lengths[`${c.key}:${c.pins.length}`]?.skipped ?? 0;
+  const countOf = (c: PreparedCandidate) => c.left - skippedOf(c);
   // 車を停める所が2か所以上あるときだけ出す
   const stopsText = (c: PreparedCandidate) => {
     const stops = lengths[`${c.key}:${c.pins.length}`]?.stops ?? 1;
@@ -121,7 +125,8 @@ export function CandidateView({ properties, userName, userPosition, current, onC
           </Map>
         </div>
         <div className="bg-white border-t border-gray-200 p-3 space-y-2 safe-bottom">
-          <p className="text-lg font-bold">{preview.left}件<span className="text-sm text-gray-500 ml-2">{walkText(preview)}</span></p>
+          <p className="text-lg font-bold">{countOf(preview)}件<span className="text-sm text-gray-500 ml-2">{walkText(preview)}</span></p>
+          {skippedOf(preview) > 0 && <p className="text-xs font-bold text-gray-500">配り漏れ {skippedOf(preview)}件（次に回します）</p>}
           {stopsText(preview) && <p className="text-sm font-bold text-blue-700">{stopsText(preview)}に車を停めて回ります</p>}
           <p className="text-xs text-gray-500">{lastText(preview)}・{distanceText(userPosition, preview)}・絶対無理{preview.ng}件（別）</p>
           {preview.others.length > 0 && <p className="text-xs font-bold text-orange-600">{preview.others.join('・')}さんが今日この辺りを選んでいます</p>}
@@ -166,7 +171,8 @@ export function CandidateView({ properties, userName, userPosition, current, onC
             <span className={`w-10 h-10 shrink-0 rounded-full flex items-center justify-center text-white font-bold ${c.nearlyDone ? 'bg-gray-400' : 'bg-blue-500'}`}>{i + 1}</span>
             <span className="min-w-0">
               <span className="block text-base font-bold">{cityBadge(c.title)}{splitTitle(c.title).towns}</span>
-              <span className="block text-sm font-bold text-gray-700">{c.left}件・{walkText(c)}</span>
+              <span className="block text-sm font-bold text-gray-700">{countOf(c)}件・{walkText(c)}</span>
+              {skippedOf(c) > 0 && <span className="block text-xs text-gray-500">配り漏れ {skippedOf(c)}件（次に回します）</span>}
               {stopsText(c) && <span className="block text-xs font-bold text-blue-700">{stopsText(c)}</span>}
               <span className="block text-xs text-gray-500">{lastText(c)}</span>
               <span className="block text-xs text-gray-500">{distanceText(userPosition, c)}・絶対無理{c.ng}件（別）</span>

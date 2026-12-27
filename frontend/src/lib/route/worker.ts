@@ -40,7 +40,7 @@ export type Request =
   | { type: 'plan'; start: LatLng; stops: Stop[]; end: LatLng }
   | { type: 'summary'; points: Stop[] };
 
-/** まとまり分けと、まとまりごとの歩く距離（離れた家は 0） */
+/** まとまり分けと、まとまりごとの歩く距離（配り漏れは 0） */
 export interface Summary { groups: Group[]; meters: number[] }
 
 self.onmessage = async (e: MessageEvent<Request & { seq: number }>) => {
@@ -53,7 +53,7 @@ self.onmessage = async (e: MessageEvent<Request & { seq: number }>) => {
       const { g } = await graphFor(m.points);
       const groups = walkGroups(g, m.points);
       const meters = groups.map((group) => {
-        if (group.far) return 0;
+        if (group.small) return 0;
         // 駐車位置はまだ分からないので、まとまりの中の1軒から回る長さを目安にする
         const stops = group.members.map((i) => m.points[i]);
         return planRoute(g, stops[0], stops.slice(1)).meters;
