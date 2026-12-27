@@ -6,6 +6,9 @@ import { parseFlyers, serializeFlyers, isDistributedSince, isDistributedToday } 
 import { getActiveFlyers } from './Settings';
 import { metersBetween, type LatLng } from '../lib/route/graph';
 import { centerOf, driveOrder } from '../lib/route/groups';
+import { nameGroups, NO_TOWN } from '../lib/route/townNames';
+import { TOWN_CREDIT } from '../lib/route/towns';
+import { useTowns } from '../lib/route/useTowns';
 import { requestRoute, requestSummary } from '../lib/route/client';
 import {
   fetchPlan, cachedPlan, choosePlan, loadState, saveState, estimate, formatMinutes, formatMeters,
@@ -22,7 +25,7 @@ const ROAD_CREDIT = '道路: 国土地理院ベクトルタイル提供実験（
 interface Pin extends LatLng { id: string; done: boolean }
 interface GroupView { key: string; far: boolean; small: boolean; pins: Pin[]; center: LatLng }
 
-// 寄り道用: 今いる場所のこの範囲にある、リスト（今のまとまり）以外のピンも押せるようにする
+// 寄り道用: 今いる場所のこの範囲にある、リスト（今いる停める所）以外のピンも押せるようにする
 const NEARBY_M = 150;
 
 interface RouteViewProps {
@@ -137,7 +140,7 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
   const [loading, setLoading] = useState(true);
   const [offline, setOffline] = useState(false);
   const [saved, setSaved] = useState<Saved>(() => loadState(cachedPlan(userName)?.id ?? ''));
-  const [summary, setSummary] = useState<{ shape: string; groups: { key: string; far: boolean; small: boolean; members: { id: string }[]; center: LatLng; meters: number }[] }>({ shape: '', groups: [] });
+  const [summary, setSummary] = useState<{ shape: string; groups: { key: string; far: boolean; small: boolean; members: (LatLng & { id: string })[]; center: LatLng; meters: number }[] }>({ shape: '', groups: [] });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [tapped, setTapped] = useState<string | null>(null);
@@ -174,7 +177,7 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
     return { pins: list, missing };
   }, [plan, properties]);
 
-  // まとまりは位置だけで決まる（配った・配っていないでは変わらない）
+  // 停める所の分け方は位置だけで決まる（配った・配っていないでは変わらない）
   const shape = pins.map((p) => `${p.id},${p.lat},${p.lng}`).sort().join('|');
   // 道のりの計算が要るので、別のスレッドで分ける。分け終わるまでは一覧を出さない
   useEffect(() => {
@@ -192,7 +195,7 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
           }),
         });
       })
-      .catch((e) => { if (alive) setError(e instanceof Error ? e.message : 'まとまりを作れませんでした'); });
+      .catch((e) => { if (alive) setError(e instanceof Error ? e.message : '回る順を準備できませんでした'); });
     return () => { alive = false; };
   }, [shape]);
   const membership = useMemo(() => (summary.shape === shape ? summary.groups : []), [summary, shape]);
@@ -205,6 +208,15 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
       .map((g) => ({ key: g.key, far: g.far, small: g.small, center: g.center, pins: g.members.map((m) => byId.get(m.id)!) }))
       .sort((a, b) => order(a.key) - order(b.key));
   }, [membership, pins, saved.driveKeys]);
+
+  // 見出しは町の名前。停める所と配り漏れは、それぞれの中で同じ名前にならないようにする
+  const townOf = useTowns();
+  const names = useMemo(() => {
+    const named = (small: boolean) => nameGroups(membership.filter((g) => g.small === small)
+      .map((g) => ({ key: g.key, center: g.center, towns: g.members.map((m) => (townOf ? townOf(m) : '')) })));
+    return new globalThis.Map([...named(false), ...named(true)]);
+  }, [membership, townOf]);
+  const nameOf = (key: string) => (townOf ? names.get(key) : undefined) ?? NO_TOWN;
 
   // 車で回る順は、最初に開いたときの場所から決めて固定する
   const near = membership.filter((g) => !g.small);
@@ -324,7 +336,7 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
 
   const onTapPin = useCallback((id: string) => setTapped(id), []);
 
-  // 寄り道の相手: 今いる場所の近くの、今のまとまり以外の家（リストの別のまとまりと、リスト外の自分に見えるピン）
+  // 寄り道の相手: 今いる場所の近くの、今の停める所以外の家（リストの別の停める所と、リスト外の自分に見えるピン）
   const extras: Pin[] = [];
   if (group && userPosition) {
     const listed = new Set(pins.map((p) => p.id));
@@ -334,6 +346,10 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
       extras.push({ id: p.id, lat: p.lat, lng: p.lng, done: isDistributedSince(parseFlyers(p.flyer_name, p.flyer_distributed), plan!.date) });
     }
   }
+  const otherName = (id: string) => {
+    const other = groups.find((g) => g.pins.some((p) => p.id === id));
+    return other ? `${nameOf(other.key)}の家` : '今日のリスト外';
+  };
   const tappedPin = tapped ? byId.get(tapped) ?? extras.find((p) => p.id === tapped) : null;
   const numberOf = new globalThis.Map((route?.ids ?? []).map((id, i) => [id, i + 1]));
 
@@ -416,7 +432,7 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
             </div>
           )}
           <button onClick={() => setChoosing(true)} className="w-full min-h-12 rounded-xl font-bold text-sm bg-white text-blue-600 shadow-sm active:bg-gray-100">別の候補を見る</button>
-          {grouping && <p className="text-center text-sm font-bold text-blue-500 py-4">まとまりを作っています…</p>}
+          {grouping && <p className="text-center text-sm font-bold text-blue-500 py-4">回る順を準備しています…</p>}
           {stops.map((g, i) => {
             const rest = g.pins.filter((p) => !p.done).length;
             const len = lengthOf(g.key);
@@ -427,7 +443,8 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
                   {rest === 0 ? '✓' : i + 1}
                 </span>
                 <span className="min-w-0">
-                  <span className="block text-base font-bold">まとまり{i + 1}・残り{rest}件</span>
+                  <span className="block text-base font-bold">{nameOf(g.key)}</span>
+                  <span className="block text-sm font-bold text-gray-700">残り{rest}件</span>
                   <span className="block text-xs text-gray-500">
                     {e ? `全${g.pins.length}件・歩き${formatMeters(len!)}・${formatMinutes(e.minutes)}` : `全${g.pins.length}件・距離を計算中…`}
                     {e?.sparse && <span className="text-orange-600 font-bold">・家が離れています</span>}
@@ -444,12 +461,12 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
               {openSmall && smalls.map((g) => (
                 <button key={g.key} data-leftover onClick={() => { setPeek(g.key); setTapped(null); setUndo(null); setError(''); setFitStamp(`peek-${g.key}-${Date.now()}`); }}
                   className="w-full min-h-12 text-left px-3 border-t border-gray-100 text-sm text-gray-600 active:bg-gray-100">
-                  {g.far ? '離れた家' : 'この辺り'} {g.pins.filter((p) => !p.done).length}件・地図で見る ›
+                  {g.far ? `離れた家（${nameOf(g.key)}）` : nameOf(g.key)} {g.pins.filter((p) => !p.done).length}件・地図で見る ›
                 </button>
               ))}
             </div>
           )}
-          <p className="text-[10px] text-gray-400 text-center pt-2">{ROAD_CREDIT}</p>
+          <p className="text-[10px] text-gray-400 text-center pt-2">{ROAD_CREDIT}<br />{TOWN_CREDIT}</p>
         </div>
       </div>
     );
@@ -462,7 +479,7 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
   return (
     <div className="absolute inset-0 flex flex-col">
       {header(
-        peeked ? '配り漏れ（次に回します）' : single ? splitTitle(plan?.title ?? '今日の配布').towns : `まとまり${number}`,
+        peeked ? `配り漏れ：${nameOf(group.key)}` : townOf ? `${single ? '' : `${number}. `}${nameOf(group.key)}` : splitTitle(plan?.title ?? '今日の配布').towns,
         `残り${remaining.length}件${next ? `・${formatMeters(remainingMeters)}・${formatMinutes(time.minutes)}` : ''}`,
         peeked ? () => { setPeek(null); setShowList(true); setOpenSmall(true); } : single ? onClose : closeGroup,
       )}
@@ -497,7 +514,7 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
           <div className="space-y-2 rounded-xl border border-blue-300 bg-blue-50 p-2">
             <div className="flex items-center gap-2">
               <p className="flex-1 text-sm font-bold">
-                押した家：{!byId.has(tappedPin.id) ? (pins.some((p) => p.id === tappedPin.id) ? '別のまとまり' : '今日のリスト外') : numberOf.has(tappedPin.id) ? `${numberOf.get(tappedPin.id)}番` : 'このまとまり'}
+                押した家：{!byId.has(tappedPin.id) ? otherName(tappedPin.id) : numberOf.has(tappedPin.id) ? `${numberOf.get(tappedPin.id)}番` : nameOf(group.key)}
                 {tappedPin.done ? '（配布済み）' : ''}
               </p>
               <button className={`${small} px-4`} onClick={() => setTapped(null)}>閉じる</button>
@@ -554,9 +571,9 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
               </button>
             ) : (
               <>
-                <p className="text-lg font-bold">このまとまりは終わりです。緑の線で車へ</p>
+                <p className="text-lg font-bold">{nameOf(group.key)}は終わりです。緑の線で車へ</p>
                 <button onClick={() => (nextGroup ? openGroup(nextGroup.key) : closeGroup())} className={`${big} w-full bg-blue-500 text-white`}>
-                  {nextGroup ? '次のまとまりへ' : '一覧に戻る'}
+                  {nextGroup ? `次の${nameOf(nextGroup.key)}へ` : '一覧に戻る'}
                 </button>
               </>
             )}
