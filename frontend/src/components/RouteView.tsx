@@ -28,7 +28,7 @@ import { CandidateView } from './CandidateView';
 const API_KEY = import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string;
 const MAP_ID = import.meta.env.VITE_GOOGLE_MAPS_MAP_ID as string;
 
-const ROAD_CREDIT = '道路: 国土地理院ベクトルタイル提供実験（道路中心線）を加工して作成';
+const ROAD_CREDIT = '道路: 国土地理院ベクトルタイル提供実験（道路中心線）を加工して作成・© OpenStreetMap contributors';
 
 interface Pin extends LatLng { id: string; done: boolean; red: boolean }
 interface GroupView { key: string; far: boolean; small: boolean; pins: Pin[]; center: LatLng }
