@@ -4,12 +4,13 @@ import { parseFlyers, latestDistributionDay } from '../flyerUtils';
 import type { Property } from '../../types';
 import { metersBetween, type LatLng } from './graph';
 import { centerOf } from './groups';
+import { RED_DAYS, redRank } from './red';
 
 export interface Candidate { key: string; title: string; ids: string[]; ng: number; walk_km: number }
 export interface Pick { user: string; date: string; title: string; ids: string[] }
 export interface CandidateData { computed_at: string; reason: string; candidates: Candidate[]; picks: Pick[] }
 
-export interface CandidatePin extends LatLng { id: string; doneToday: boolean }
+export interface CandidatePin extends LatLng { id: string; doneToday: boolean; red: boolean } // red = 2か月以上空いた（未配布も）
 export interface PreparedCandidate extends Candidate {
   pins: CandidatePin[];      // まだ配る家と、今日配った家
   pickIds: string[];         // 今日のリストにする家
@@ -73,7 +74,7 @@ export function prepare(data: CandidateData, properties: Property[], userName: s
       const doneToday = day === today;
       // 計算の後に配った家は外す（今日配った家は、進み具合として残す）
       if (day && !doneToday && day >= computedDay) continue;
-      pins.push({ id, lat: p.lat, lng: p.lng, doneToday });
+      pins.push({ id, lat: p.lat, lng: p.lng, doneToday, red: !day || daysAgo(day) >= RED_DAYS });
       if (!doneToday) { left++; if (day) last.push(day); }
     }
     const ids = new Set(c.ids);
@@ -90,8 +91,9 @@ export function prepare(data: CandidateData, properties: Property[], userName: s
       others: others.filter((o) => overlap(ids, o.ids) >= SAME_AREA).map((o) => o.user),
     });
   }
-  // 順番は朝の計算のまま。ほとんど配り終えた候補だけ下げる
-  return list.sort((a, b) => Number(a.nearlyDone) - Number(b.nearlyDone));
+  // 順番は朝の計算のまま。ほとんど配り終えた候補を下げ、黄色が大半の候補は赤が大半の候補より下げる
+  const yellow = (c: PreparedCandidate) => Number(redRank(c.pins.filter((p) => !p.doneToday)) > 0);
+  return list.sort((a, b) => Number(a.nearlyDone) - Number(b.nearlyDone) || yellow(a) - yellow(b));
 }
 
 /** 町の名前の前にある市の名前（「八尾市｜〇〇」の形）。平野区・八尾市は先に配る所 */
