@@ -56,15 +56,15 @@ export default function App() {
     []
   );
 
-  const handleConfirmNewPin = useCallback(
-    async (data: { name: string; status: PropertyStatus; staff: string; memo: string; flyerNames?: string[]; carGrade?: string }) => {
-      if (!newPinLocation) return;
+  // 新しいピンを作る。ふだんの地図の入力画面と、道順の画面の「家を足す」で同じ中身にする
+  const createPin = useCallback(
+    (at: { lat: number; lng: number }, data: { name: string; status: PropertyStatus; staff: string; memo: string; flyerNames?: string[]; carGrade?: string }) => {
       const now = new Date().toLocaleString('ja-JP');
       const flyers = data.flyerNames ?? [];
       const flyerSerialized = serializeFlyers(flyers.map((n) => ({ name: n, date: now })));
-      await addProperty({
-        lat: newPinLocation.lat,
-        lng: newPinLocation.lng,
+      return addProperty({
+        lat: at.lat,
+        lng: at.lng,
         address: '',
         name: data.name,
         status: data.status,
@@ -84,10 +84,18 @@ export default function App() {
         flyer_name: flyerSerialized.flyer_name,
         car_grade: data.carGrade ?? '',
       });
+    },
+    [addProperty]
+  );
+
+  const handleConfirmNewPin = useCallback(
+    async (data: Parameters<typeof createPin>[1]) => {
+      if (!newPinLocation) return;
+      await createPin(newPinLocation, data);
       setNewPinLocation(null);
       setSelectedProperty(null);
     },
-    [newPinLocation, addProperty]
+    [newPinLocation, createPin]
   );
 
   const handleSelectProperty = useCallback((p: Property) => {
@@ -135,6 +143,8 @@ export default function App() {
             userPosition={userPosition}
             userName={userName}
             onUpdate={updateProperty}
+            onAdd={async (at, status, flyerNames) => (await createPin(at, { name: '', status, staff: userName, memo: '', flyerNames })).id}
+            onRemove={removeProperty}
             onClose={() => setView('map')}
           />
         ) : view === 'dashboard' ? (
