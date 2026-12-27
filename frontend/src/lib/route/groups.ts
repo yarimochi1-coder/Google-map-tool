@@ -6,7 +6,8 @@ export const LINK_WALK_M = 500; // いちばん近い家どうしが歩いてこ
 export const MIN_GROUP = 200;
 export const MAX_GROUP = 300;   // これを超えるまとまりは、200〜300件ずつに分ける
 export const FAR = 5;           // これより少ないまとまりは「離れた家」にまとめる
-export const MIN_STOP = 150;    // 車を停める所は、この件数以上。flyer_area.py と同じ
+export const MIN_STOP = 150;    // この件数を目標に、近い所どうしを合わせる。flyer_area.py と同じ（何件以上の候補を出すかは台本が決める）
+export const LEFTOVER_MAX = 50; // 合わせた後もこの件数より少ない所だけ「配り漏れ」（次に回す）
 export const JOIN_WALK_M = 1000; // 件数が足りない所は、歩いてこの距離以内の隣の所と合わせて1つにする
 export const MAX_STOP = 300;    // 合わせた後の上限（候補は200〜300件）
 
@@ -107,10 +108,13 @@ export function walkGroups(graph: RoadGraph, points: LatLng[]): Group[] {
   const all = joinSmall(splitGroups(points, graph.links(points, LINK_WALK_M)), graph.links(points, JOIN_WALK_M), points.length);
   const far = all.filter((g) => g.length < FAR).flat();
   const groups: Group[] = all.filter((g) => g.length >= FAR).sort((a, b) => b.length - a.length)
-    .map((members) => ({ members, far: false, small: members.length < MIN_STOP }));
+    .map((members) => ({ members, far: false, small: members.length < LEFTOVER_MAX }));
   if (far.length) groups.push({ members: far, far: true, small: true });
-  // 全部が少ないリスト（試しに数十件だけ選んだ時など）は、そのまま回る
-  if (groups.every((g) => g.small)) return groups.map((g) => ({ ...g, small: false }));
+  // 全部が少ないリストでも画面が空にならないように、いちばん大きい所は停める所にする
+  if (groups.length && groups.every((g) => g.small)) {
+    const biggest = groups.reduce((a, b) => (b.members.length > a.members.length ? b : a));
+    biggest.small = false;
+  }
   return groups;
 }
 
