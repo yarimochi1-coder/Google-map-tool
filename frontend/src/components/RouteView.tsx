@@ -1,11 +1,13 @@
 // 今日の配布の道順画面。お客様の名前・住所・メモはこの画面に出さない（担当者以外も開くため）
 import { useCallback, useEffect, useMemo, useRef, useState, memo } from 'react';
 import { APIProvider, Map, AdvancedMarker, useMap } from '@vis.gl/react-google-maps';
-import type { Property } from '../types';
+import type { Property, PropertyStatus } from '../types';
 import { parseFlyers, serializeFlyers, isDistributedSince, isDistributedToday } from '../lib/flyerUtils';
 import { getActiveFlyers, setActiveFlyers } from './Settings';
 import { FlyerPicker } from './FlyerPicker';
 import { RedCounts } from './RedCounts';
+import { AddHousePanel, PAINTED_BUTTON } from './AddHousePanel';
+import { LongPress } from './LongPress';
 import { isRedOn, redRank, RED_COLOR, YELLOW_COLOR } from '../lib/route/red';
 import { toDay, todayDay } from '../lib/areaColor/dates';
 import { metersBetween, type LatLng } from '../lib/route/graph';
@@ -31,6 +33,7 @@ interface GroupView { key: string; far: boolean; small: boolean; pins: Pin[]; ce
 
 // 寄り道用: 今いる場所のこの範囲にある、リスト（今いる停める所）以外のピンも押せるようにする
 const NEARBY_M = 150;
+const SAME_HOUSE_M = 8; // 家を足すとき、これより近い所にあるピンは同じ家とみなして知らせる
 
 interface RouteViewProps {
   properties: Property[];
@@ -38,6 +41,8 @@ interface RouteViewProps {
   userPosition: LatLng | null;
   userName: string;
   onUpdate: (id: string, changes: Partial<Property>) => void;
+  onAdd: (at: LatLng, status: PropertyStatus, flyerNames: string[]) => Promise<string>; // 新しいピンの id を返す
+  onRemove: (id: string) => void;
   onClose: () => void;
 }
 
@@ -140,7 +145,7 @@ function HereButton({ position }: { position: LatLng | null }) {
   );
 }
 
-function RouteScreen({ properties, ownProperties, userPosition, userName, onUpdate, onClose }: RouteViewProps) {
+function RouteScreen({ properties, ownProperties, userPosition, userName, onUpdate, onAdd, onRemove, onClose }: RouteViewProps) {
   useWakeLock();
   const [plan, setPlan] = useState<FlyerPlan | null>(() => cachedPlan(userName));
   // true=候補を見る / false=道順。null の間は、今日のリストがあるかで決める
@@ -160,6 +165,9 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
   const [openSmall, setOpenSmall] = useState(false);
   const [flyers, setFlyers] = useState(getActiveFlyers);
   const tapLock = useRef(0);
+  const [draft, setDraft] = useState<LatLng | null>(null); // 足そうとしている家（まだ保存していない）
+  const [added, setAdded] = useState<string[]>([]);        // この画面で足した家。離れても地図に出す
+  const [adding, setAdding] = useState(false);
 
   const apply = useCallback((r: { plan: FlyerPlan | null; offline: boolean }) => {
     setPlan(r.plan);
@@ -172,22 +180,24 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
   useEffect(() => { if (saved.planId) saveState(saved); }, [saved]);
 
   // 配布リストにあるピン。塗装済み・絶対無理になった家は出さない
-  const { pins, missing } = useMemo(() => {
+  const { pins, listed, missing } = useMemo(() => {
     const byId = new globalThis.Map(properties.map((p) => [p.id, p]));
     const list: Pin[] = [];
+    const listed: Pin[] = []; // 塗装済み・絶対無理も含む。停める所の分け方はこちらで決め、途中で状態を変えても崩れないようにする
     let missing = 0;
     for (const id of plan?.ids ?? []) {
       const p = byId.get(id);
       if (!p) { missing++; continue; }
-      if (p.status === 'completed' || p.status === 'impossible') continue;
       const red = isRedOn(p.flyer_name, p.flyer_distributed, toDay(plan!.date) ?? todayDay());
-      list.push({ id, lat: p.lat, lng: p.lng, red, done: isDistributedSince(parseFlyers(p.flyer_name, p.flyer_distributed), plan!.date) });
+      const pin = { id, lat: p.lat, lng: p.lng, red, done: isDistributedSince(parseFlyers(p.flyer_name, p.flyer_distributed), plan!.date) };
+      listed.push(pin);
+      if (p.status !== 'completed' && p.status !== 'impossible') list.push(pin);
     }
-    return { pins: list, missing };
+    return { pins: list, listed, missing };
   }, [plan, properties]);
 
   // 停める所の分け方は位置だけで決まる（配った・配っていないでは変わらない）
-  const shape = pins.map((p) => `${p.id},${p.lat},${p.lng},${Number(p.red)}`).sort().join('|');
+  const shape = listed.map((p) => `${p.id},${p.lat},${p.lng},${Number(p.red)}`).sort().join('|');
   // 道のりの計算が要るので、別のスレッドで分ける。分け終わるまでは一覧を出さない
   useEffect(() => {
     let alive = true;
@@ -214,7 +224,8 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
     const byId = new globalThis.Map(pins.map((p) => [p.id, p]));
     const order = (k: string) => { const i = saved.driveKeys.indexOf(k); return i < 0 ? 999 : i; };
     return membership
-      .map((g) => ({ key: g.key, far: g.far, small: g.small, center: g.center, pins: g.members.map((m) => byId.get(m.id)!) }))
+      .map((g) => ({ key: g.key, far: g.far, small: g.small, center: g.center, pins: g.members.map((m) => byId.get(m.id)).filter((p): p is Pin => !!p) }))
+      .filter((g) => g.pins.length)
       .sort((a, b) => order(a.key) - order(b.key));
   }, [membership, pins, saved.driveKeys]);
 
@@ -230,7 +241,7 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
   // 車で回る順は、最初に開いたときの場所から決めて固定する
   const near = membership.filter((g) => !g.small);
   // 赤い所が必ず先。同じ色どうしは移動が短くなる順（停める所が変わったか、赤が後ろに来ていたら決め直す）
-  const redIds = new Set(pins.filter((p) => p.red).map((p) => p.id));
+  const redIds = new Set(listed.filter((p) => p.red).map((p) => p.id));
   const rankOf = (g: (typeof near)[number]) => redRank(g.members.map((m) => ({ red: redIds.has(m.id) })));
   const savedRanks = saved.driveKeys.map((k) => near.find((g) => g.key === k)).map((g) => (g ? rankOf(g) : -1));
   if (near.length && (saved.driveKeys.length !== near.length || savedRanks.some((r, i) => r < 0 || r < savedRanks[i - 1]))) {
@@ -326,6 +337,45 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
     });
   };
 
+  // ふだんの地図で見えるピンだけ、状態を変えられる（担当者ごとの決まりに合わせる）
+  const canEdit = (id: string) => ownProperties.some((p) => p.id === id);
+
+  /** 塗装済み（施工済み）にする。配った記録・メモ・写真はそのまま */
+  const complete = (id: string) => {
+    if (Date.now() - tapLock.current < 700) return;
+    const property = properties.find((p) => p.id === id);
+    if (!property) return;
+    tapLock.current = Date.now();
+    const before = property.status || 'absent';
+    onUpdate(id, { status: 'completed' });
+    setTapped(null); setError('');
+    setUndo({ label: '塗装済み を取り消す', run: () => onUpdate(id, { status: before }) });
+  };
+
+  // 同じ家と思われる、前からのピン（いちばん近いもの）
+  let existing: Property | null = null;
+  if (draft) {
+    let best = SAME_HOUSE_M;
+    for (const p of properties) { const d = metersBetween(draft, p); if (d <= best) { best = d; existing = p; } }
+  }
+  const startDraft = (at: LatLng) => { setDraft(at); setTapped(null); setError(''); };
+
+  const addHouse = async (kind: 'distributed' | 'only' | 'completed') => {
+    if (!draft || adding) return;
+    setAdding(true);
+    try {
+      const id = await onAdd(draft, kind === 'completed' ? 'completed' : 'absent', kind === 'distributed' ? flyers : []);
+      tapLock.current = Date.now();
+      setAdded((v) => [...v, id]);
+      setDraft(null);
+      setUndo({ label: '足した家 を取り消す', run: () => { onRemove(id); setAdded((v) => v.filter((x) => x !== id)); } });
+    } catch {
+      setError('足せませんでした。もう一度押してください');
+    } finally {
+      setAdding(false);
+    }
+  };
+
   const skip = (pin: Pin) => {
     setSaved((s) => ({ ...s, skipped: [...s.skipped, pin.id] }));
     setTapped(null);
@@ -357,11 +407,12 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
 
   // 寄り道の相手: 今いる場所の近くの、今の停める所以外の家（リストの別の停める所と、リスト外の自分に見えるピン）
   const extras: Pin[] = [];
-  if (group && userPosition) {
-    const listed = new Set(pins.map((p) => p.id));
-    for (const p of pins) if (!byId.has(p.id) && metersBetween(userPosition, p) <= NEARBY_M) extras.push(p);
+  if (group) {
+    const inList = new Set(listed.map((p) => p.id));
+    const near = (p: LatLng) => !!userPosition && metersBetween(userPosition, p) <= NEARBY_M;
+    for (const p of pins) if (!byId.has(p.id) && near(p)) extras.push(p);
     for (const p of ownProperties) {
-      if (listed.has(p.id) || p.status === 'completed' || p.status === 'impossible' || metersBetween(userPosition, p) > NEARBY_M) continue;
+      if (inList.has(p.id) || p.status === 'completed' || p.status === 'impossible' || !(added.includes(p.id) || near(p))) continue;
       extras.push({ id: p.id, lat: p.lat, lng: p.lng, red: isRedOn(p.flyer_name, p.flyer_distributed, toDay(plan!.date) ?? todayDay()), done: isDistributedSince(parseFlyers(p.flyer_name, p.flyer_distributed), plan!.date) });
     }
   }
@@ -515,6 +566,13 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
           style={{ width: '100%', height: '100%' }}
         >
           <Markers pins={group.pins} extras={extras} soon={soon} skipped={skipped} nextId={next?.id} numberOf={numberOf} onTap={onTapPin} car={peeked ? null : saved.car} user={userPosition} />
+          <LongPress onPress={startDraft} />
+          {draft && (
+            <AdvancedMarker position={draft} draggable onDragEnd={(e) => { if (e.latLng) setDraft({ lat: e.latLng.lat(), lng: e.latLng.lng() }); }} zIndex={3000}>
+              <div data-draft className="w-12 h-12 rounded-full bg-white border-4 border-fuchsia-600 text-fuchsia-600 text-3xl font-bold flex items-center justify-center shadow-xl">＋</div>
+            </AdvancedMarker>
+          )}
+          {!draft && <AddHereButton position={userPosition} onPress={startDraft} />}
         </Map>
         <Fit points={fitPoints} stamp={fitStamp} />
         {!goingBack && <Follow target={next} />}
@@ -530,6 +588,22 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
 
       <div className="bg-white border-t border-gray-200 p-3 space-y-2 safe-bottom">
         {error && <p className="text-xs text-red-600 font-bold">{error}</p>}
+        {draft ? (
+          <AddHousePanel
+            key={existing?.id ?? 'new'}
+            existing={existing && {
+              id: existing.id, status: existing.status, canEdit: canEdit(existing.id),
+              done: isDistributedSince(parseFlyers(existing.flyer_name, existing.flyer_distributed), plan!.date),
+            }}
+            flyers={flyers}
+            onFlyers={(names) => { setActiveFlyers(names); setFlyers(names); setError(''); }}
+            busy={adding}
+            onAdd={addHouse}
+            onRecord={() => { record({ id: existing!.id, lat: existing!.lat, lng: existing!.lng, red: false, done: false }); setDraft(null); }}
+            onComplete={() => { complete(existing!.id); setDraft(null); }}
+            onCancel={() => setDraft(null)}
+          />
+        ) : (<>
         {tappedPin && (
           <div className="space-y-2 rounded-xl border border-blue-300 bg-blue-50 p-2">
             <div className="flex items-center gap-2">
@@ -554,6 +628,7 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
                 <button className={`${big} flex-[2] bg-green-500 text-white`} disabled={busy} onClick={() => record(tappedPin)}>✓ この家に配った</button>
               </div>
             )}
+            {canEdit(tappedPin.id) && <button className={`${PAINTED_BUTTON} w-full`} disabled={busy} onClick={() => complete(tappedPin.id)}>⭐ 塗装済みにする</button>}
           </div>
         )}
 
@@ -583,11 +658,14 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
           <>
             {next ? (
               <>
+                <div className="flex items-center justify-between gap-2">
                 <p className="text-lg font-bold">
                   次：{nextIndex + 1}番
                   <span className={`ml-2 rounded px-1.5 py-0.5 text-xs align-middle ${next.red ? 'text-white' : 'text-gray-900'}`} style={{ background: next.red ? RED_COLOR : YELLOW_COLOR }}>{next.red ? '2か月以上' : '1か月以上'}</span>
                   {userPosition && <span className="text-sm text-gray-500 ml-2">あと{formatMeters(metersBetween(userPosition, next))}</span>}
                 </p>
+                {canEdit(next.id) && <button onClick={() => complete(next.id)} disabled={busy} className={`${PAINTED_BUTTON} shrink-0`}>⭐ 塗装済み</button>}
+                </div>
                 <div className="grid grid-cols-[1fr_2fr] gap-2">
                   <button onClick={() => skip(next)} disabled={busy} className={`${big} bg-gray-100 text-gray-600`}>飛ばす</button>
                   <button onClick={() => record(next)} disabled={busy} className={`${big} bg-green-500 text-white`}>✓ 配った</button>
@@ -617,14 +695,15 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
             {single && smalls.length > 0 && (
               <button onClick={() => { setShowList(true); setOpenSmall(true); }} className="w-full min-h-10 text-xs font-bold text-gray-500">配り漏れ {smallLeft}件（次に回します）</button>
             )}
+          </>
+        )}
             {(undo || skippedHere.length > 0) && (
               <div className="flex gap-2">
                 {undo && <button className={`${small} flex-1`} onClick={() => { undo.run(); setUndo(null); }}>↩ {undo.label}</button>}
                 {skippedHere.length > 0 && <button className={`${small} flex-1`} disabled={busy || !userPosition} onClick={restoreSkipped}>飛ばした{skippedHere.length}件を戻す</button>}
               </div>
             )}
-          </>
-        )}
+        </>)}
       </div>
     </div>
   );
@@ -657,6 +736,18 @@ function Markers({ pins, extras, soon, skipped, nextId, numberOf, onTap, car, us
         </AdvancedMarker>
       )}
     </>
+  );
+}
+
+/** 今いる場所に仮のピンを出す。地図の上に置くので、下の欄の高さは変わらない */
+function AddHereButton({ position, onPress }: { position: LatLng | null; onPress: (p: LatLng) => void }) {
+  const map = useMap();
+  return (
+    <button
+      onClick={() => { if (!position) return; map?.panTo(position); map?.setZoom(19); onPress({ lat: position.lat, lng: position.lng }); }}
+      disabled={!position}
+      className="absolute left-3 bottom-6 z-10 h-12 px-4 rounded-full bg-white text-sm font-bold text-fuchsia-700 shadow-lg disabled:opacity-40"
+    >＋ ここに家を足す</button>
   );
 }
 
