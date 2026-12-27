@@ -3,7 +3,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, memo } from 'react';
 import { APIProvider, Map, AdvancedMarker, useMap } from '@vis.gl/react-google-maps';
 import type { Property } from '../types';
 import { parseFlyers, serializeFlyers, isDistributedSince, isDistributedToday } from '../lib/flyerUtils';
-import { getActiveFlyers } from './Settings';
+import { getActiveFlyers, setActiveFlyers } from './Settings';
+import { FlyerPicker } from './FlyerPicker';
 import { metersBetween, type LatLng } from '../lib/route/graph';
 import { centerOf, driveOrder } from '../lib/route/groups';
 import { nameGroups, NO_TOWN } from '../lib/route/townNames';
@@ -150,7 +151,7 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
   const [showList, setShowList] = useState(false);
   const [peek, setPeek] = useState<string | null>(null); // 配り漏れを地図で見ている所（道順には触らない）
   const [openSmall, setOpenSmall] = useState(false);
-  const [flyers] = useState(getActiveFlyers);
+  const [flyers, setFlyers] = useState(getActiveFlyers);
   const tapLock = useRef(0);
 
   const apply = useCallback((r: { plan: FlyerPlan | null; offline: boolean }) => {
@@ -290,7 +291,7 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
     if (Date.now() - tapLock.current < 700) return;
     const property = properties.find((p) => p.id === pin.id);
     if (!property) return;
-    if (!flyers.length) { setError('設定の画面で、配るチラシを選んでください'); return; }
+    if (!flyers.length) { setError('下の欄で、配るチラシを選んでください'); return; }
     tapLock.current = Date.now();
     const entries = parseFlyers(property.flyer_name, property.flyer_distributed);
     const now = new Date().toLocaleString('ja-JP');
@@ -538,6 +539,8 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
         )}
 
         {busy && <p className="text-center text-sm font-bold text-blue-500">道順を計算中…</p>}
+
+        <FlyerPicker active={flyers} onChange={(names) => { setActiveFlyers(names); setFlyers(names); setError(''); }} />
 
         {peeked ? (
           <p className="text-xs text-gray-500">ここは件数が少ないので、車を停めて回る所には入れていません。近くに寄った時は、点を押して「配った」を付けられます。</p>
