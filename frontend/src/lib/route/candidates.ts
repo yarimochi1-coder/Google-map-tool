@@ -20,7 +20,6 @@ export interface PreparedCandidate extends Candidate {
   others: string[];          // 今日この辺りを選んだ、ほかの人
 }
 
-const DUE_DAYS = 60;       // flyer_area.py と同じ
 const NEARLY_DONE = 0.3;   // 残りがこの割合より少ない候補は下げる
 const SAME_AREA = 0.3;     // ほかの人のリストとこの割合以上重なれば、同じ所とみなす
 export const OFFICE: LatLng = { lat: 34.621117, lng: 135.568893 };
@@ -58,6 +57,9 @@ function overlap(a: Set<string>, b: string[]) {
 export function prepare(data: CandidateData, properties: Property[], userName: string): PreparedCandidate[] {
   const byId = new Map(properties.map((p) => [p.id, p]));
   const today = todayText();
+  // 候補を計算した日。その日以降に配った家は、計算の後に配ったとみなして外す（配る時期の日数は市と季節で変わるので、ここでは持たない）
+  const at = new Date(data.computed_at);
+  const computedDay = isNaN(at.getTime()) ? today : todayText(at);
   const others = data.picks.filter((p) => p.date === today && p.user !== userName);
   const list: PreparedCandidate[] = [];
   for (const c of data.candidates) {
@@ -70,7 +72,7 @@ export function prepare(data: CandidateData, properties: Property[], userName: s
       const day = latestDistributionDay(parseFlyers(p.flyer_name, p.flyer_distributed));
       const doneToday = day === today;
       // 計算の後に配った家は外す（今日配った家は、進み具合として残す）
-      if (day && !doneToday && daysAgo(day) < DUE_DAYS) continue;
+      if (day && !doneToday && day >= computedDay) continue;
       pins.push({ id, lat: p.lat, lng: p.lng, doneToday });
       if (!doneToday) { left++; if (day) last.push(day); }
     }
@@ -90,6 +92,14 @@ export function prepare(data: CandidateData, properties: Property[], userName: s
   }
   // 順番は朝の計算のまま。ほとんど配り終えた候補だけ下げる
   return list.sort((a, b) => Number(a.nearlyDone) - Number(b.nearlyDone));
+}
+
+/** 町の名前の前にある市の名前（「八尾市｜〇〇」の形）。平野区・八尾市は先に配る所 */
+export function splitTitle(title: string): { city: string; towns: string; priority: boolean } {
+  const i = title.indexOf('｜');
+  if (i < 0) return { city: '', towns: title, priority: false };
+  const city = title.slice(0, i);
+  return { city, towns: title.slice(i + 1), priority: /平野区|八尾市/.test(city) };
 }
 
 export const distanceFrom = (from: LatLng | null, c: PreparedCandidate) =>

@@ -11,7 +11,7 @@ import {
   fetchPlan, cachedPlan, choosePlan, loadState, saveState, estimate, formatMinutes, formatMeters,
   type FlyerPlan, type Saved,
 } from '../lib/route/state';
-import { todayText, type PreparedCandidate } from '../lib/route/candidates';
+import { todayText, splitTitle, type PreparedCandidate } from '../lib/route/candidates';
 import { CandidateView } from './CandidateView';
 
 const API_KEY = import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string;
@@ -396,7 +396,7 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
     const total = walk.length && known ? estimate(walk.reduce((s, g) => s + g.pins.length, 0), meters) : null;
     return (
       <div className="absolute inset-0 flex flex-col bg-gray-50">
-        {header('今日の配布', plan ? `${plan.date} ${plan.title}` : '', onClose)}
+        {header('今日の配布', plan ? `${plan.date} ${splitTitle(plan.title).towns}` : '', onClose)}
         <div className="flex-1 overflow-y-auto p-3 space-y-2 safe-bottom">
           {offline && <p className="text-xs text-orange-600 font-bold">電波が無いため、端末に控えたリストを表示しています（つながると送ります）</p>}
           {plan && (
@@ -440,7 +440,7 @@ function RouteScreen({ properties, ownProperties, userPosition, userName, onUpda
   return (
     <div className="absolute inset-0 flex flex-col">
       {header(
-        group.far ? '離れた家' : single ? plan?.title ?? '今日の配布' : `まとまり${number}`,
+        group.far ? '離れた家' : single ? splitTitle(plan?.title ?? '今日の配布').towns : `まとまり${number}`,
         `残り${remaining.length}件${next ? `・${formatMeters(remainingMeters)}・${formatMinutes(time.minutes)}` : ''}`,
         single ? onClose : closeGroup,
       )}

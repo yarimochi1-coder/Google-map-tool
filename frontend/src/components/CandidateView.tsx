@@ -6,7 +6,7 @@ import type { LatLng } from '../lib/route/graph';
 import { requestSummary } from '../lib/route/client';
 import { estimate, formatMinutes, formatMeters, type FlyerPlan } from '../lib/route/state';
 import {
-  cachedCandidates, fetchCandidates, prepare, distanceFrom, computedLabel, daysAgo, todayText,
+  cachedCandidates, fetchCandidates, prepare, distanceFrom, computedLabel, daysAgo, todayText, splitTitle,
   type CandidateData, type PreparedCandidate,
 } from '../lib/route/candidates';
 
@@ -35,7 +35,7 @@ export function CandidateView({ properties, userName, userPosition, current, onC
   const [loading, setLoading] = useState(true);
   const [offline, setOffline] = useState(false);
   const [previewKey, setPreviewKey] = useState<string | null>(null);
-  const [lengths, setLengths] = useState<Record<string, number>>({});
+  const [lengths, setLengths] = useState<Record<string, { meters: number; stops: number }>>({});
 
   const apply = useCallback((r: { data: CandidateData | null; offline: boolean }) => {
     setData(r.data); setOffline(r.offline); setLoading(false);
@@ -51,17 +51,30 @@ export function CandidateView({ properties, userName, userPosition, current, onC
     let alive = true;
     (async () => {
       for (const c of list) {
-        const meters = c.pins.length ? (await requestSummary(c.pins)).meters.reduce((s, m) => s + m, 0) : 0;
+        const r = c.pins.length ? await requestSummary(c.pins) : { groups: [], meters: [] };
         if (!alive) return;
-        setLengths((l) => ({ ...l, [`${c.key}:${c.pins.length}`]: meters }));
+        const meters = r.meters.reduce((s, m) => s + m, 0);
+        setLengths((l) => ({ ...l, [`${c.key}:${c.pins.length}`]: { meters, stops: r.groups.filter((g) => !g.far).length } }));
       }
     })().catch(() => { /* 道路が読めないときは、朝の目安を出す */ });
     return () => { alive = false; };
   }, [shape]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const walkText = (c: PreparedCandidate) => {
-    const meters = lengths[`${c.key}:${c.pins.length}`] ?? c.walk_km * 1000 * (c.pickIds.length / Math.max(1, c.ids.length));
+    const known = lengths[`${c.key}:${c.pins.length}`];
+    const meters = known?.meters ?? c.walk_km * 1000 * (c.pickIds.length / Math.max(1, c.ids.length));
     return `歩き約${formatMeters(meters)}・${formatMinutes(estimate(c.left, meters).minutes)}`;
+  };
+  // 車を停める所が2か所以上あるときだけ出す
+  const stopsText = (c: PreparedCandidate) => {
+    const stops = lengths[`${c.key}:${c.pins.length}`]?.stops ?? 1;
+    return stops > 1 ? `車で${stops}か所` : '';
+  };
+  const cityBadge = (title: string) => {
+    const t = splitTitle(title);
+    return t.city && (
+      <span className={`inline-block text-[10px] font-bold rounded px-1.5 py-0.5 mr-1 align-middle ${t.priority ? 'bg-blue-100 text-blue-700' : 'bg-gray-200 text-gray-600'}`}>{t.city}</span>
+    );
   };
 
   const label = data?.computed_at ? computedLabel(data.computed_at) : null;
@@ -82,7 +95,7 @@ export function CandidateView({ properties, userName, userPosition, current, onC
     const lats = preview.pins.map((p) => p.lat), lngs = preview.pins.map((p) => p.lng);
     return (
       <div className="absolute inset-0 flex flex-col">
-        {header(preview.title, label?.text ?? '', () => setPreviewKey(null))}
+        {header(splitTitle(preview.title).towns, [splitTitle(preview.title).city, label?.text].filter(Boolean).join('・'), () => setPreviewKey(null))}
         <div className="flex-1 relative min-h-0">
           <Map
             key={preview.key}
@@ -109,6 +122,7 @@ export function CandidateView({ properties, userName, userPosition, current, onC
         </div>
         <div className="bg-white border-t border-gray-200 p-3 space-y-2 safe-bottom">
           <p className="text-lg font-bold">{preview.left}件<span className="text-sm text-gray-500 ml-2">{walkText(preview)}</span></p>
+          {stopsText(preview) && <p className="text-sm font-bold text-blue-700">{stopsText(preview)}に車を停めて回ります</p>}
           <p className="text-xs text-gray-500">{lastText(preview)}・{distanceText(userPosition, preview)}・絶対無理{preview.ng}件（別）</p>
           {preview.others.length > 0 && <p className="text-xs font-bold text-orange-600">{preview.others.join('・')}さんが今日この辺りを選んでいます</p>}
           <button onClick={() => onChoose(preview)} disabled={!preview.left} className={`${big} w-full bg-blue-500 text-white`}>ここに決める</button>
@@ -151,8 +165,9 @@ export function CandidateView({ properties, userName, userPosition, current, onC
           >
             <span className={`w-10 h-10 shrink-0 rounded-full flex items-center justify-center text-white font-bold ${c.nearlyDone ? 'bg-gray-400' : 'bg-blue-500'}`}>{i + 1}</span>
             <span className="min-w-0">
-              <span className="block text-base font-bold">{c.title}</span>
+              <span className="block text-base font-bold">{cityBadge(c.title)}{splitTitle(c.title).towns}</span>
               <span className="block text-sm font-bold text-gray-700">{c.left}件・{walkText(c)}</span>
+              {stopsText(c) && <span className="block text-xs font-bold text-blue-700">{stopsText(c)}</span>}
               <span className="block text-xs text-gray-500">{lastText(c)}</span>
               <span className="block text-xs text-gray-500">{distanceText(userPosition, c)}・絶対無理{c.ng}件（別）</span>
               {c.nearlyDone && <span className="block text-xs font-bold text-gray-500">ほぼ配り終え</span>}
