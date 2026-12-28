@@ -1,3 +1,4 @@
+import { canDelete } from '../lib/passcode';
 import { useState, useEffect, useRef } from 'react';
 import type { Property, PropertyStatus } from '../types';
 import { StatusSelector } from './StatusSelector';
@@ -464,14 +465,16 @@ export function PropertyDetail({
       )}
 
       {/* Delete */}
-      <div className="px-4 pb-4">
-        <button
-          onClick={() => { if (confirm('このピンを削除しますか？')) onDelete(property.id); }}
-          className="w-full py-2 text-red-500 text-sm font-bold rounded-xl border border-red-200 active:bg-red-50"
-        >
-          ピンを削除
-        </button>
-      </div>
+      {canDelete() && (
+        <div className="px-4 pb-4">
+          <button
+            onClick={() => { if (confirm('このピンを削除しますか？')) onDelete(property.id); }}
+            className="w-full py-2 text-red-500 text-sm font-bold rounded-xl border border-red-200 active:bg-red-50"
+          >
+            ピンを削除
+          </button>
+        </div>
+      )}
     </div>
   );
 }

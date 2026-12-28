@@ -18,6 +18,7 @@ import { Settings } from './components/Settings';
 import { RouteView } from './components/RouteView';
 import { serializeFlyers } from './lib/flyerUtils';
 import { filterByStaff } from './lib/permissions';
+import { canDelete } from './lib/passcode';
 
 type View = 'map' | 'dashboard' | 'analytics' | 'plan' | 'settings' | 'route';
 
@@ -144,7 +145,7 @@ export default function App() {
             userName={userName}
             onUpdate={updateProperty}
             onAdd={async (at, status, flyerNames) => (await createPin(at, { name: '', status, staff: userName, memo: '', flyerNames })).id}
-            onRemove={removeProperty}
+            onRemove={canDelete() ? removeProperty : () => alert('削除は管理者だけができます')}
             onUpdateStatus={updateStatus}
             onIncrementVisit={incrementVisit}
             onClose={() => setView('map')}
@@ -243,7 +244,7 @@ export default function App() {
             </svg>
             <span className="text-[10px] font-bold">マップ</span>
           </button>
-          <button
+          {canDelete() && <button
             onClick={() => setShowImport(true)}
             className="flex-1 py-3 flex flex-col items-center gap-0.5 text-gray-400"
           >
@@ -251,7 +252,7 @@ export default function App() {
               <path d="M9 16h6v-6h4l-7-7-7 7h4zm-4 2h14v2H5z" />
             </svg>
             <span className="text-[10px] font-bold">インポート</span>
-          </button>
+          </button>}
           <button
             onClick={() => setView('dashboard')}
             className={`flex-1 py-3 flex flex-col items-center gap-0.5 ${view === 'dashboard' ? 'text-blue-500' : 'text-gray-400'}`}
