@@ -1,40 +1,104 @@
-// GAS への合言葉。ビルドにもリポジトリにも含めず、各端末で一度だけ入力してもらう
-const STORAGE_KEY = 'paint-map-passcode';
+// GAS に送る鍵。ビルドにもリポジトリにも含めない。
+// ふだんは端末ごとの鍵。切り替え前の端末と、切り替え期間の予備は共通の合言葉
+const PASSCODE_KEY = 'paint-map-passcode';
+const DEVICE_KEY = 'paint-map-device-key';
+const PENDING_KEY = 'paint-map-pending-key';
+const ROLE_KEY = 'paint-map-role';
 const REJECTED_KEY = 'paint-map-passcode-rejected';
 
+export type Role = 'admin' | 'staff' | 'tool';
+export interface Session { role: Role; passcode: boolean } // passcode = 共通の合言葉がまだ使えるか
+
 // localStorage が使えない端末（プライベートブラウズ等）でも、開いている間は動かすための退避先
-let memoryCode = '';
+const memory = new Map<string, string>();
 
-export function getPasscode(): string {
+function load(key: string): string {
   try {
-    return localStorage.getItem(STORAGE_KEY) ?? memoryCode;
+    return localStorage.getItem(key) ?? memory.get(key) ?? '';
   } catch {
-    return memoryCode;
+    return memory.get(key) ?? '';
   }
 }
 
-export function setPasscode(code: string): void {
-  memoryCode = code;
+function save(key: string, value: string): void {
+  if (value) memory.set(key, value);
+  else memory.delete(key);
   try {
-    localStorage.setItem(STORAGE_KEY, code);
+    if (value) localStorage.setItem(key, value);
+    else localStorage.removeItem(key);
+  } catch {
+    // 保存できない端末。memory だけで動く
+  }
+}
+
+// 端末の容量が逼迫したときにブラウザに保存を消されにくくする（非対応ブラウザでは何もしない）
+function keepStorage(): void {
+  try {
     sessionStorage.removeItem(REJECTED_KEY);
-    // 端末の容量が逼迫したときにブラウザに保存を消されにくくする（非対応ブラウザでは何もしない）
     navigator.storage?.persist?.().catch(() => {});
-  } catch {
-    // 保存できない端末。memoryCode だけで動く
-  }
-}
-
-// GAS に拒否されたら合言葉を消して入力画面に戻す（合言葉の変更後も同じ流れで再入力になる）
-export function resetPasscode(): void {
-  memoryCode = '';
-  try {
-    localStorage.removeItem(STORAGE_KEY);
-    sessionStorage.setItem(REJECTED_KEY, '1');
   } catch {
     // 何もしない
   }
+}
+
+export const getCredential = () => load(DEVICE_KEY) || load(PASSCODE_KEY);
+export const getDeviceKey = () => load(DEVICE_KEY);
+export const getSharedPasscode = () => load(PASSCODE_KEY);
+export const getRole = () => load(ROLE_KEY) as Role | '';
+export const canDelete = () => getRole() !== 'staff';
+
+export function setPasscode(code: string): void {
+  save(PASSCODE_KEY, code);
+  keepStorage();
+}
+
+function newKey(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  return `dk_${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`;
+}
+
+// 登録に使う鍵。返事が届かなくても同じ鍵で送り直せるように、先に保存しておく
+export function pendingKey(): string {
+  let key = load(PENDING_KEY);
+  if (!key) save(PENDING_KEY, (key = newKey()));
+  return key;
+}
+
+export const dropPendingKey = () => save(PENDING_KEY, '');
+export const getPendingKey = () => load(PENDING_KEY);
+
+// サーバーが鍵を登録した。合言葉は、サーバーで止まるまでは予備に残す（サーバーを元に戻しても入り直しにならない）
+export function adoptDeviceKey(key: string, session: Session): void {
+  save(DEVICE_KEY, key);
+  dropPendingKey();
+  applySession(session);
+  keepStorage();
+}
+
+export function applySession({ role, passcode }: Session): void {
+  save(ROLE_KEY, role);
+  if (!passcode && load(DEVICE_KEY)) save(PASSCODE_KEY, '');
+}
+
+/**
+ * GAS に sent を拒否された。true = 別の鍵があるので送り直す。
+ * どれも使えなければログイン画面に戻す。地図のデータと送信待ちは消さない。
+ * 端末の鍵は捨てずに登録待ちに戻す（GAS の一時的な誤りなら、同じ鍵でそのまま戻れる）
+ */
+export function credentialRejected(sent: string): boolean {
+  if (sent !== getCredential()) return true;
+  const deviceKey = load(DEVICE_KEY);
+  if (deviceKey) save(PENDING_KEY, deviceKey);
+  if (sent === deviceKey && load(PASSCODE_KEY)) {
+    save(DEVICE_KEY, '');
+    return true;
+  }
+  save(DEVICE_KEY, '');
+  save(PASSCODE_KEY, '');
+  save(ROLE_KEY, '');
+  try { sessionStorage.setItem(REJECTED_KEY, '1'); } catch { /* 何もしない */ }
   window.location.reload();
+  return false;
 }
 
 // 直前に GAS から拒否されて入力画面に戻ってきたか

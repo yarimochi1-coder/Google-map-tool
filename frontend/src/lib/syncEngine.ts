@@ -66,7 +66,8 @@ async function _processQueueImpl(): Promise<{ synced: number; failed: number }> 
         const local = await getLocalProperty(item.data.id);
         if (local) res = await gasPost({ action: 'create', data: { ...local, ...item.data } });
       }
-      ok = res.success;
+      // 権限が無い操作（管理者でない人の削除）は、送り直しても通らないので待ちから外す。サーバーの内容が正になる
+      ok = res.success || res.error === 'forbidden';
       error = res.error ?? '';
     } catch (e) {
       error = String(e);

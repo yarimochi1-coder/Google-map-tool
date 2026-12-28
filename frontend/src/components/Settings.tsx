@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { gasGet, gasPost } from '../lib/gasClient';
+import { canDelete } from '../lib/passcode';
 
 interface Inquiry {
   id: string;
@@ -303,12 +304,14 @@ export function Settings({ userName, onChangeUserName, onClose }: SettingsProps)
                   <span className="text-xs text-gray-500 w-20">{String(iq.date)}</span>
                   <span className="flex-1 text-sm font-bold text-pink-600">{iq.count}件</span>
                   {iq.memo && <span className="text-xs text-gray-400 truncate flex-1">{iq.memo}</span>}
-                  <button
-                    onClick={() => removeInquiry(iq.id)}
-                    className="text-red-400 text-xs px-2"
-                  >
-                    削除
-                  </button>
+                  {canDelete() && (
+                    <button
+                      onClick={() => removeInquiry(iq.id)}
+                      className="text-red-400 text-xs px-2"
+                    >
+                      削除
+                    </button>
+                  )}
                 </div>
               ))}
           </div>

@@ -14,9 +14,13 @@ var DELETED_HEADERS = ['id','deleted_at'];
 
 function doGet(e) {
   try {
-    if (!validateApiKey(e.parameter.apiKey)) return jsonResponse({ success: false, error: 'Unauthorized' });
+    // ログイン画面が使う公開の値だけは、鍵なしで返す
+    if (e.parameter.action === 'auth_config') return jsonResponse({ success: true, data: { clientId: scriptProp('GOOGLE_CLIENT_ID') } });
+    var auth = authenticate(e.parameter.apiKey);
+    if (!auth) return jsonResponse({ success: false, error: 'Unauthorized' });
     var action = e.parameter.action;
     switch (action) {
+      case 'whoami': return jsonResponse({ success: true, data: sessionInfo(auth.role) });
       case 'list': return jsonResponse({ success: true, data: getAllProperties() });
       case 'get': return jsonResponse({ success: true, data: getPropertyById(e.parameter.id) });
       case 'dashboard': return jsonResponse({ success: true, data: getDashboard(e.parameter.date) });
@@ -37,12 +41,24 @@ function doGet(e) {
 function doPost(e) {
   try {
     var body = JSON.parse(e.postData.contents);
-    if (!validateApiKey(body.apiKey)) return jsonResponse({ success: false, error: 'Unauthorized' });
     var action = body.action;
+    // 端末の登録だけは、登録の中で相手を確かめる
+    var registering = action === 'enroll' || action === 'google_login';
+    var auth = registering ? null : authenticate(body.apiKey);
+    // 相手の確認は順番待ちの前に済ませる（知らない人に順番を占有させない）
+    if (action === 'enroll' && !authenticate(body.apiKey)) return jsonResponse({ success: false, error: 'Unauthorized' });
+    var email = action === 'google_login' ? verifyGoogleToken(body.idToken) : '';
+    if (action === 'google_login' && !roleOfEmail(email)) return jsonResponse({ success: false, error: 'not_allowed' });
+    if (!registering) {
+      if (!auth) return jsonResponse({ success: false, error: 'Unauthorized' });
+      if (!mayRun(auth.role, action, body)) return jsonResponse({ success: false, error: 'forbidden' });
+    }
     var lock = LockService.getScriptLock();
     lock.waitLock(10000);
     try {
       switch (action) {
+        case 'enroll': return jsonResponse(enrollDevice(body));
+        case 'google_login': return jsonResponse(googleLogin(body, email));
         case 'create': return jsonResponse({ success: true, data: createProperty(body.data) });
         case 'update': {
           // 見つからないときは成功扱いにしない（以前は黙って捨てていた）。アプリ側が作り直して送り直す
